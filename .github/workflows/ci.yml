@@ -125,7 +125,13 @@ jobs:
           NEELDESK_ENV: test
           BACKUP_ENCRYPTION_PASSPHRASE: ci-only-not-a-real-secret
         run: |
-          python -m pytest -q --timeout=300 -p no:cacheprovider
+          set -o pipefail
+          python -m pytest -q --timeout=300 -p no:cacheprovider -rfE 2>&1 | tee pytest.log
+
+      - name: Annotate failing tests
+        if: failure()
+        shell: bash
+        run: bash scripts/annotate_pytest_failures.sh pytest.log
 
       # -- Frontend -----------------------------------------------------------
       # Guarded by hashFiles so the jobs stay green before frontend/ lands
@@ -417,7 +423,14 @@ jobs:
 
       - name: Run database-independent tests
         shell: bash
-        run: python -m pytest -q --timeout=300 -p no:cacheprovider
+        run: |
+          set -o pipefail
+          python -m pytest -q --timeout=300 -p no:cacheprovider -rfE 2>&1 | tee pytest.log
+
+      - name: Annotate failing tests
+        if: failure()
+        shell: bash
+        run: bash scripts/annotate_pytest_failures.sh pytest.log
 
       - name: Run the database-dependent tests against PostgreSQL
         shell: bash
