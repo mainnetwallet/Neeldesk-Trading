@@ -1,0 +1,504 @@
+"""NEELDESK configuration.
+
+Loads every setting from the environment / ``.env`` file, validates it, and
+computes the deterministic configuration hash that ``preflight`` records and
+that gates LIVE trading.
+
+Design notes
+------------
+* All defaults from the master specification live here as *configuration
+  values*, so that every override is explicit and loggable (spec section 16).
+* ``Settings.config_hash()`` produces a one-way SHA-256 over the safety-relevant
+  subset of the configuration.  It never includes secrets; API keys are folded
+  in through a salted one-way fingerprint (``api_key_fingerprint``).
+* Cross-platform: paths are :class:`pathlib.Path`, everything is UTF-8, and the
+  timezone comes from ``tzdata`` so Windows has a zone database.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import os
+import secrets
+from decimal import Decimal
+from enum import Enum
+from functools import lru_cache
+from pathlib import Path
+from typing import Any, Literal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from pydantic import Field, field_validator, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from neeldesk.version import CODE_VERSION
+
+# --------------------------------------------------------------------------
+# Enumerations
+# --------------------------------------------------------------------------
+
+
+class NeeldeskEnv(str, Enum):
+    """Deployment environment. Selects the host allowlist (DECISIONS.md D-05)."""
+
+    PROD = "prod"
+    DEMO = "demo"
+    TESTNET = "testnet"
+    TEST = "test"
+
+    @property
+    def is_production(self) -> bool:
+        return self is NeeldeskEnv.PROD
+
+    @property
+    def allows_mainnet_writes(self) -> bool:
+        """Only ``prod`` may mutate a mainnet account."""
+        return self is NeeldeskEnv.PROD
+
+
+class Book(str, Enum):
+    """A trading book. PAPER and LIVE are strictly separate."""
+
+    PAPER = "PAPER"
+    LIVE = "LIVE"
+
+    @property
+    def is_live(self) -> bool:
+        return self is Book.LIVE
+
+
+class ExecutionMode(str, Enum):
+    """How one AI decision is applied across the active books."""
+
+    MIRROR = "MIRROR"
+    INDEPENDENT = "INDEPENDENT"
+
+
+class SensitivityMode(str, Enum):
+    """PAPER fill-model sensitivity variant (DECISIONS.md D-08)."""
+
+    OPTIMISTIC = "OPTIMISTIC"
+    BASE_CONSERVATIVE = "BASE_CONSERVATIVE"
+    PESSIMISTIC = "PESSIMISTIC"
+
+
+class TriggerType(str, Enum):
+    CLOSE_ABOVE = "CLOSE_ABOVE"
+    CLOSE_BELOW = "CLOSE_BELOW"
+    LIMIT_TOUCH = "LIMIT_TOUCH"
+    STOP_ENTRY = "STOP_ENTRY"
+    MARKET = "MARKET"
+
+
+class Direction(str, Enum):
+    LONG = "LONG"
+    SHORT = "SHORT"
+
+
+class Regime(str, Enum):
+    TREND_UP = "TREND_UP"
+    TREND_DOWN = "TREND_DOWN"
+    RANGE = "RANGE"
+    SQUEEZE = "SQUEEZE"
+    SHOCK = "SHOCK"
+
+
+class SetupId(str, Enum):
+    S0 = "S0"
+    S1 = "S1"
+    S2 = "S2"
+    S3 = "S3"
+    S4 = "S4"
+    AGENT = "AGENT"
+
+
+# --------------------------------------------------------------------------
+# Defaults referenced across modules
+# --------------------------------------------------------------------------
+
+DEFAULT_S0_LOOKBACKS: tuple[int, ...] = (5, 10, 20, 30, 60, 90, 150, 250, 360)
+
+#: The spec's reference snapshot of exchange minimums.  Never used for
+#: validation — only for documentation and for pre-flight sanity warnings.
+#: The exchange's ``/fapi/v1/exchangeInfo`` is always the authority.
+REFERENCE_MIN_ORDER_SNAPSHOT: dict[str, tuple[Decimal, Decimal]] = {
+    "BTCUSDT": (Decimal("0.001"), Decimal("50")),
+    "ETHUSDT": (Decimal("0.001"), Decimal("20")),
+    "SOLUSDT": (Decimal("0.01"), Decimal("5")),
+}
+
+
+def _default_instance_id() -> str:
+    """Stable, filesystem-safe installation identifier.
+
+    Derived from the hostname plus a persisted random suffix so that two
+    installations on the same host with different databases remain
+    distinguishable on the exchange (spec section 3.1).
+    """
+    import socket
+
+    host = socket.gethostname().strip().lower().replace(" ", "-") or "host"
+    digest = hashlib.sha256(f"{host}:{os.getcwd()}".encode()).hexdigest()[:8]
+    return f"nd-{host[:12]}-{digest}"
+
+
+def _env_file_path() -> Path | None:
+    """Return the ``.env`` next to the working directory if it exists."""
+    candidate = Path(os.environ.get("NEELDESK_ENV_FILE", ".env"))
+    if candidate.is_file():
+        return candidate
+    return None
+
+
+# --------------------------------------------------------------------------
+# Settings
+# --------------------------------------------------------------------------
+
+
+class Settings(BaseSettings):
+    """Complete NEELDESK runtime configuration.
+
+    Every field maps to a ``.env`` variable documented in ``.env.example``.
+    """
+
+    model_config = SettingsConfigDict(
+        env_file=_env_file_path(),
+        env_file_encoding="utf-8",
+        extra="ignore",
+        case_sensitive=False,
+    )
+
+    # -- 1. Environment & identity ----------------------------------------
+    neeldesk_env: NeeldeskEnv = Field(default=NeeldeskEnv.DEMO, alias="NEELDESK_ENV")
+    instance_id: str = Field(default_factory=_default_instance_id, alias="INSTANCE_ID")
+    display_tz: str = Field(default="Asia/Dhaka", alias="DISPLAY_TZ")
+    log_level: str = Field(default="INFO", alias="LOG_LEVEL")
+    log_dir: Path = Field(default=Path("./logs"), alias="LOG_DIR")
+
+    # -- 2. Books & modes --------------------------------------------------
+    execution_mode: ExecutionMode = Field(default=ExecutionMode.MIRROR, alias="EXECUTION_MODE")
+    paper_start_balance: Decimal = Field(default=Decimal("20.00"), alias="PAPER_START_BALANCE")
+    benchmark_balance: Decimal = Field(default=Decimal("10000.00"), alias="BENCHMARK_BALANCE")
+    allow_live: bool = Field(default=False, alias="ALLOW_LIVE")
+    paper_enabled: bool = Field(default=True, alias="PAPER_ENABLED")
+    live_enabled: bool = Field(default=False, alias="LIVE_ENABLED")
+
+    # -- 3. Binance --------------------------------------------------------
+    binance_rest_url: str = Field(default="https://demo-fapi.binance.com", alias="BINANCE_REST_URL")
+    binance_ws_url: str = Field(default="wss://fstream.binancefuture.com", alias="BINANCE_WS_URL")
+    binance_api_key: str = Field(default="", alias="BINANCE_API_KEY")
+    binance_api_secret: str = Field(default="", alias="BINANCE_API_SECRET")
+    binance_recv_window: int = Field(default=5000, alias="BINANCE_RECV_WINDOW")
+
+    # -- 4. AI -------------------------------------------------------------
+    openai_api_key: str = Field(default="", alias="OPENAI_API_KEY")
+    openai_base_url: str = Field(default="https://api.openai.com/v1", alias="OPENAI_BASE_URL")
+    openai_model: str = Field(default="gpt-6.3-astra", alias="OPENAI_MODEL")
+    openai_fallback_model: str = Field(default="", alias="OPENAI_FALLBACK_MODEL")
+    meeting_deadline_seconds: int = Field(default=600, alias="MEETING_DEADLINE_SECONDS")
+    ai_max_concurrency: int = Field(default=6, alias="AI_MAX_CONCURRENCY")
+    ai_schema_failure_breaker_threshold: int = Field(
+        default=5, alias="AI_SCHEMA_FAILURE_BREAKER_THRESHOLD"
+    )
+    ai_cost_alert_usd: Decimal = Field(default=Decimal("50.00"), alias="AI_COST_ALERT_USD")
+
+    # -- 5. Database -------------------------------------------------------
+    database_url: str = Field(
+        default="postgresql+psycopg://neeldesk:neeldesk@127.0.0.1:5432/neeldesk",
+        alias="DATABASE_URL",
+    )
+    test_database_url: str = Field(
+        default="sqlite+aiosqlite:///./test_neeldesk.db", alias="TEST_DATABASE_URL"
+    )
+    database_echo: bool = Field(default=False, alias="DATABASE_ECHO")
+
+    # -- 6. Dashboard & security ------------------------------------------
+    dashboard_host: str = Field(default="127.0.0.1", alias="DASHBOARD_HOST")
+    dashboard_port: int = Field(default=8420, alias="DASHBOARD_PORT")
+    dashboard_admin_user: str = Field(default="admin", alias="DASHBOARD_ADMIN_USER")
+    dashboard_admin_password: str = Field(default="", alias="DASHBOARD_ADMIN_PASSWORD")
+    dashboard_password_hash: str = Field(default="", alias="DASHBOARD_PASSWORD_HASH")
+    session_secret_key: str = Field(default="", alias="SESSION_SECRET_KEY")
+    session_https_only: bool = Field(default=False, alias="SESSION_HTTPS_ONLY")
+    session_ttl_seconds: int = Field(default=12 * 3600, alias="SESSION_TTL_SECONDS")
+    login_rate_limit_per_minute: int = Field(default=10, alias="LOGIN_RATE_LIMIT_PER_MINUTE")
+
+    # -- 7. News -----------------------------------------------------------
+    news_provider: str = Field(default="", alias="NEWS_PROVIDER")
+    news_rss_urls: str = Field(default="", alias="NEWS_RSS_URLS")
+    news_api_url: str = Field(default="", alias="NEWS_API_URL")
+    news_api_key: str = Field(default="", alias="NEWS_API_KEY")
+
+    # -- 8. Telegram -------------------------------------------------------
+    telegram_bot_token: str = Field(default="", alias="TELEGRAM_BOT_TOKEN")
+    telegram_allowed_chat_ids: str = Field(default="", alias="TELEGRAM_ALLOWED_CHAT_IDS")
+
+    # -- 9. Paper fill model & execution ----------------------------------
+    paper_latency_ms: int = Field(default=150, alias="PAPER_LATENCY_MS")
+    paper_maker_fee_rate: Decimal = Field(default=Decimal("0.0002"), alias="PAPER_MAKER_FEE_RATE")
+    paper_taker_fee_rate: Decimal = Field(default=Decimal("0.0005"), alias="PAPER_TAKER_FEE_RATE")
+    paper_queue_factor: Decimal = Field(default=Decimal("1.0"), alias="PAPER_QUEUE_FACTOR")
+    margin_fee_buffer_pct: Decimal = Field(default=Decimal("0.50"), alias="MARGIN_FEE_BUFFER_PCT")
+    max_data_age_seconds: int = Field(default=15, alias="MAX_DATA_AGE_SECONDS")
+    max_spread_bps: Decimal = Field(default=Decimal("25.0"), alias="MAX_SPREAD_BPS")
+
+    # -- 10. Strategy ------------------------------------------------------
+    s0_lookbacks: str = Field(
+        default=",".join(str(n) for n in DEFAULT_S0_LOOKBACKS), alias="S0_LOOKBACKS"
+    )
+    benchmark_risk_s0_pct: Decimal = Field(default=Decimal("0.20"), alias="BENCHMARK_RISK_S0_PCT")
+    benchmark_risk_other_pct: Decimal = Field(
+        default=Decimal("0.50"), alias="BENCHMARK_RISK_OTHER_PCT"
+    )
+    universe_min_volume_24h_usdt: Decimal = Field(
+        default=Decimal("25000000"), alias="UNIVERSE_MIN_VOLUME_24H_USDT"
+    )
+    universe_max_spread_bps: Decimal = Field(
+        default=Decimal("15.0"), alias="UNIVERSE_MAX_SPREAD_BPS"
+    )
+    universe_min_listing_days: int = Field(default=30, alias="UNIVERSE_MIN_LISTING_DAYS")
+    universe_size: int = Field(default=25, alias="UNIVERSE_SIZE")
+
+    # -- 11. Backups -------------------------------------------------------
+    backup_dir: Path = Field(default=Path("./backups"), alias="BACKUP_DIR")
+    backup_encryption_passphrase: str = Field(default="", alias="BACKUP_ENCRYPTION_PASSPHRASE")
+    backup_retention_days: int = Field(default=14, alias="BACKUP_RETENTION_DAYS")
+
+    # -- 12. Runtime knobs -------------------------------------------------
+    host_guard_strict: bool = Field(default=True, alias="HOST_GUARD_STRICT")
+    #: Opt-in read-only access to mainnet hosts from a non-prod environment.
+    #: Writes remain blocked unconditionally (see neeldesk.exchange.guard).
+    host_guard_permit_mainnet_readonly: bool = Field(
+        default=False, alias="HOST_GUARD_PERMIT_MAINNET_READONLY"
+    )
+    preflight_validity_hours: int = Field(default=24, alias="PREFLIGHT_VALIDITY_HOURS")
+    stop_retry_attempts: int = Field(default=5, alias="STOP_RETRY_ATTEMPTS")
+    kill_switch_retry_seconds: int = Field(default=5, alias="KILL_SWITCH_RETRY_SECONDS")
+
+    # ------------------------------------------------------------------
+    # Validators
+    # ------------------------------------------------------------------
+
+    @field_validator("display_tz")
+    @classmethod
+    def _validate_tz(cls, value: str) -> str:
+        try:
+            ZoneInfo(value)
+        except (ZoneInfoNotFoundError, ValueError) as exc:  # pragma: no cover - env dependent
+            raise ValueError(
+                f"DISPLAY_TZ={value!r} is not a known IANA timezone. "
+                "Install the `tzdata` package or pick e.g. 'UTC'."
+            ) from exc
+        return value
+
+    @field_validator("log_level")
+    @classmethod
+    def _validate_log_level(cls, value: str) -> str:
+        allowed = {"CRITICAL", "ERROR", "WARNING", "INFO", "DEBUG"}
+        upper = value.upper()
+        if upper not in allowed:
+            raise ValueError(f"LOG_LEVEL must be one of {sorted(allowed)}, got {value!r}")
+        return upper
+
+    @field_validator("paper_start_balance", "benchmark_balance")
+    @classmethod
+    def _positive_balance(cls, value: Decimal) -> Decimal:
+        if value <= 0:
+            raise ValueError("Balances must be strictly positive")
+        return value
+
+    @field_validator("dashboard_host")
+    @classmethod
+    def _validate_dashboard_host(cls, value: str) -> str:
+        return value.strip() or "127.0.0.1"
+
+    @model_validator(mode="after")
+    def _coerce_live_defaults(self) -> "Settings":
+        # Spec section 2: a fresh install / new database / reset starts PAPER
+        # only with LIVE off.  LIVE can only ever be on when ALLOW_LIVE is true.
+        if not self.allow_live:
+            object.__setattr__(self, "live_enabled", False)
+        return self
+
+    # ------------------------------------------------------------------
+    # Derived properties
+    # ------------------------------------------------------------------
+
+    @property
+    def tzinfo(self) -> ZoneInfo:
+        return ZoneInfo(self.display_tz)
+
+    @property
+    def lookbacks(self) -> tuple[int, ...]:
+        """Parsed S0 lookback list, sorted ascending, de-duplicated."""
+        parts = [p.strip() for p in self.s0_lookbacks.split(",") if p.strip()]
+        values = sorted({int(p) for p in parts})
+        if not values:
+            return DEFAULT_S0_LOOKBACKS
+        return tuple(values)
+
+    @property
+    def news_rss_url_list(self) -> list[str]:
+        return [u.strip() for u in self.news_rss_urls.split(",") if u.strip()]
+
+    @property
+    def telegram_chat_id_set(self) -> set[str]:
+        return {c.strip() for c in self.telegram_allowed_chat_ids.split(",") if c.strip()}
+
+    @property
+    def news_provider_kind(self) -> Literal["", "rss", "api"]:
+        kind = self.news_provider.strip().lower()
+        if kind in {"rss", "api"}:
+            return kind  # type: ignore[return-value]
+        return ""
+
+    @property
+    def news_configured(self) -> bool:
+        """True when a news provider is configured *and* has usable settings."""
+        kind = self.news_provider_kind
+        if kind == "rss":
+            return bool(self.news_rss_url_list)
+        if kind == "api":
+            return bool(self.news_api_url)
+        return False
+
+    @property
+    def is_production(self) -> bool:
+        return self.neeldesk_env.is_production
+
+    @property
+    def env_label(self) -> str:
+        return self.neeldesk_env.value.upper()
+
+    # ------------------------------------------------------------------
+    # Hashing / fingerprints
+    # ------------------------------------------------------------------
+
+    def api_key_fingerprint(self) -> str:
+        """One-way, salted fingerprint of the Binance API key.
+
+        The raw key is never stored in the preflight record (spec section 16).
+        """
+        if not self.binance_api_key:
+            return "no-key"
+        salt = (self.session_secret_key or self.instance_id).encode("utf-8")
+        digest = hmac.new(salt, self.binance_api_key.encode("utf-8"), hashlib.sha256)
+        return digest.hexdigest()[:32]
+
+    def safety_config_snapshot(self) -> dict[str, Any]:
+        """The safety-relevant configuration subset covered by the hash.
+
+        Changes here invalidate a stored ``preflight`` result, so LIVE cannot be
+        switched on and an already-on LIVE book stops taking new entries.
+        """
+        return {
+            "code_version": CODE_VERSION,
+            "neeldesk_env": self.neeldesk_env.value,
+            "instance_id": self.instance_id,
+            "binance_rest_url": self.binance_rest_url,
+            "binance_ws_url": self.binance_ws_url,
+            "execution_mode": self.execution_mode.value,
+            "paper_start_balance": str(self.paper_start_balance),
+            "benchmark_balance": str(self.benchmark_balance),
+            "openai_base_url": self.openai_base_url,
+            "openai_model": self.openai_model,
+            "openai_fallback_model": self.openai_fallback_model,
+            "paper_latency_ms": self.paper_latency_ms,
+            "paper_maker_fee_rate": str(self.paper_maker_fee_rate),
+            "paper_taker_fee_rate": str(self.paper_taker_fee_rate),
+            "margin_fee_buffer_pct": str(self.margin_fee_buffer_pct),
+            "max_data_age_seconds": self.max_data_age_seconds,
+            "max_spread_bps": str(self.max_spread_bps),
+            "s0_lookbacks": list(self.lookbacks),
+            "benchmark_risk_s0_pct": str(self.benchmark_risk_s0_pct),
+            "benchmark_risk_other_pct": str(self.benchmark_risk_other_pct),
+            "universe_min_volume_24h_usdt": str(self.universe_min_volume_24h_usdt),
+            "universe_max_spread_bps": str(self.universe_max_spread_bps),
+            "universe_min_listing_days": self.universe_min_listing_days,
+            "host_guard_strict": self.host_guard_strict,
+            "stop_retry_attempts": self.stop_retry_attempts,
+            "api_key_fingerprint": self.api_key_fingerprint(),
+        }
+
+    def config_hash(self) -> str:
+        """Deterministic SHA-256 over :meth:`safety_config_snapshot`."""
+        payload = json.dumps(self.safety_config_snapshot(), sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+    def ensure_session_secret(self) -> str:
+        """Return the session secret, generating and persisting one if absent.
+
+        The generated value is written to ``.env`` (never logged) so that
+        sessions survive a restart.
+        """
+        if self.session_secret_key:
+            return self.session_secret_key
+        generated = secrets.token_hex(32)
+        env_path = Path(".env")
+        if env_path.is_file():
+            text = env_path.read_text(encoding="utf-8")
+            if "SESSION_SECRET_KEY=" in text:
+                lines = []
+                for line in text.splitlines():
+                    if line.startswith("SESSION_SECRET_KEY="):
+                        lines.append(f"SESSION_SECRET_KEY={generated}")
+                    else:
+                        lines.append(line)
+                env_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            else:
+                with env_path.open("a", encoding="utf-8") as handle:
+                    handle.write(f"\nSESSION_SECRET_KEY={generated}\n")
+        object.__setattr__(self, "session_secret_key", generated)
+        return generated
+
+
+# --------------------------------------------------------------------------
+# Accessors
+# --------------------------------------------------------------------------
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    """Process-wide cached settings instance."""
+    return Settings()
+
+
+def reload_settings() -> Settings:
+    """Clear the cache and re-read the environment (used by tests and CLI)."""
+    get_settings.cache_clear()
+    return get_settings()
+
+
+def override_log_lines(settings: Settings) -> list[str]:
+    """Human-readable log of every non-default override (spec section 16)."""
+    defaults = Settings.model_construct()
+    lines: list[str] = []
+    for name, field in Settings.model_fields.items():
+        env_name = (field.alias or name).upper()
+        if env_name not in os.environ:
+            continue
+        current = getattr(settings, name)
+        default = getattr(defaults, name, None)
+        if default is None or current != default:
+            rendered = "***" if any(s in env_name for s in ("KEY", "SECRET", "PASSWORD", "TOKEN")) else current
+            lines.append(f"override {env_name}={rendered}")
+    return sorted(lines)
+
+
+__all__ = [
+    "Book",
+    "DEFAULT_S0_LOOKBACKS",
+    "Direction",
+    "ExecutionMode",
+    "NeeldeskEnv",
+    "REFERENCE_MIN_ORDER_SNAPSHOT",
+    "Regime",
+    "SensitivityMode",
+    "Settings",
+    "SetupId",
+    "TriggerType",
+    "get_settings",
+    "override_log_lines",
+    "reload_settings",
+]
