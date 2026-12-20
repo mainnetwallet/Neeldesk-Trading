@@ -35,7 +35,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal
 from enum import Enum
-from typing import Any, Awaitable, Callable
+from typing import Any, Awaitable, Callable, Sequence
 
 import httpx
 
@@ -55,15 +55,68 @@ class LLMError(RuntimeError):
 
 
 class LLMUnavailable(LLMError):
-    """Every surface failed; the caller must fail closed (no trade)."""
+    """Every surface failed; the caller must fail closed (no trade).
+
+    ``raw_text`` carries the model's last unusable reply when the failure was a bad
+    payload rather than an outage, so an agent session can ask the model to fix its
+    own answer with the conversation intact.  ``retryable`` is ``False`` when the
+    provider rejected the request itself (for example a 400 or 401), where trying
+    again can only waste calls.
+    """
+
+    def __init__(
+        self, message: str = "", *, raw_text: str | None = None, retryable: bool = True
+    ) -> None:
+        super().__init__(message)
+        self.raw_text = raw_text
+        self.retryable = retryable
 
 
 class SchemaValidationError(LLMError):
     """The model returned a payload that does not satisfy the strict schema."""
 
+    def __init__(self, message: str = "", *, raw_text: str | None = None) -> None:
+        super().__init__(message)
+        self.raw_text = raw_text
+
 
 class CircuitOpenError(LLMError):
     """The circuit breaker is open after repeated failures."""
+
+    def __init__(self, message: str = "", *, retry_after: float = 0.0) -> None:
+        super().__init__(message)
+        #: Seconds until the breaker's cooldown ends.
+        self.retry_after = retry_after
+
+
+class MeetingCancelledError(LLMError):
+    """A queued call was dropped because its meeting was cancelled.  Never retried."""
+
+
+class RequestRejectedError(LLMError):
+    """The provider refused the request itself (an HTTP 4xx other than 429)."""
+
+    def __init__(self, status: int, message: str) -> None:
+        super().__init__(message)
+        self.status = status
+
+    @property
+    def retryable(self) -> bool:
+        # Request timeout, conflict and "too early" are the transient 4xx codes.
+        return self.status in {408, 409, 425}
+
+
+@dataclass(frozen=True, slots=True)
+class ChatTurn:
+    """One earlier message of an agent's conversation (text only).
+
+    Images are deliberately not replayed: the agent's own earlier answer already
+    carries what it read from the chart, and re-uploading a PNG on every turn would
+    only add weight.
+    """
+
+    role: str  # "user" or "assistant"
+    text: str
 
 
 class RateLimitedError(LLMError):
@@ -186,6 +239,12 @@ class CircuitBreaker:
     @property
     def failures(self) -> int:
         return self._failures
+
+    def seconds_until_closed(self) -> float:
+        """How long the cooldown has left; ``0`` when the breaker is closed."""
+        if self._opened_at is None:
+            return 0.0
+        return max(0.0, self.cooldown_seconds - (time.monotonic() - self._opened_at))
 
     def record_success(self) -> None:
         self._failures = 0
@@ -327,7 +386,7 @@ class PriorityQueue:
             if call.meeting_id == meeting_id:
                 if not call.future.done():
                     call.future.set_exception(
-                        LLMError(f"Meeting {meeting_id} cancelled: {reason}")
+                        MeetingCancelledError(f"Meeting {meeting_id} cancelled: {reason}")
                     )
                 cancelled += 1
             else:
@@ -564,14 +623,23 @@ class OpenAIClient:
         images: list[str] | None = None,
         dedupe_key: str | None = None,
         timeout_seconds: float | None = None,
+        history: Sequence[ChatTurn] | None = None,
     ) -> LLMResult:
-        """Run one structured call through the priority queue."""
+        """Run one structured call through the priority queue.
+
+        ``history`` is the agent's earlier conversation (oldest first); the new
+        ``user`` message is appended after it.
+        """
         if self.schema_breaker.is_open:
             raise CircuitOpenError(
-                f"Schema circuit breaker is open: {self.schema_breaker.reason}"
+                f"Schema circuit breaker is open: {self.schema_breaker.reason}",
+                retry_after=self.schema_breaker.seconds_until_closed(),
             )
         if self.api_breaker.is_open:
-            raise CircuitOpenError(f"API circuit breaker is open: {self.api_breaker.reason}")
+            raise CircuitOpenError(
+                f"API circuit breaker is open: {self.api_breaker.reason}",
+                retry_after=self.api_breaker.seconds_until_closed(),
+            )
 
         async def runner() -> LLMResult:
             return await self._call_with_fallback(
@@ -583,6 +651,7 @@ class OpenAIClient:
                 schema_name=schema_name,
                 images=images or [],
                 timeout_seconds=timeout_seconds,
+                history=tuple(history or ()),
             )
 
         await self.queue.start()
@@ -621,6 +690,7 @@ class OpenAIClient:
         schema_name: str,
         images: list[str],
         timeout_seconds: float | None,
+        history: tuple[ChatTurn, ...] = (),
     ) -> LLMResult:
         surfaces: list[ApiSurface] = []
         if self.capabilities.surface is not None:
@@ -630,6 +700,7 @@ class OpenAIClient:
                 surfaces.append(surface)
 
         last_error: Exception | None = None
+        last_text: str | None = None
         for surface in surfaces:
             for attempt in range(3):
                 try:
@@ -642,13 +713,16 @@ class OpenAIClient:
                         reasoning_effort=self.capabilities.reasoning_effort,
                         max_output_tokens=self.capabilities.max_output_tokens,
                         images=images,
+                        history=history,
                     )
                     parsed = result.parsed
                     if parsed is None:
                         parsed = await self._repair_json(result.text, schema, surface)
                     if parsed is None:
+                        last_text = result.text or last_text
                         raise SchemaValidationError(
-                            f"{role} returned a payload that could not be parsed as JSON"
+                            f"{role} returned a payload that could not be parsed as JSON",
+                            raw_text=result.text,
                         )
                     result.parsed = parsed
                     self.schema_breaker.record_success()
@@ -673,8 +747,16 @@ class OpenAIClient:
                     continue
 
         self.failures += 1
+        # A bad payload (as opposed to an outage) is handed back with its text so the
+        # agent session can fix it inside the same conversation.
+        bad_payload = isinstance(last_error, SchemaValidationError)
+        retryable = not (
+            isinstance(last_error, RequestRejectedError) and not last_error.retryable
+        )
         raise LLMUnavailable(
-            f"All API surfaces failed for {role}: {last_error}"
+            f"All API surfaces failed for {role}: {last_error}",
+            raw_text=last_text if bad_payload else None,
+            retryable=retryable,
         ) from last_error
 
     # ------------------------------------------------------------------
@@ -692,6 +774,7 @@ class OpenAIClient:
         reasoning_effort: str | None,
         max_output_tokens: int,
         images: list[str] | None = None,
+        history: Sequence[ChatTurn] = (),
     ) -> LLMResult:
         started = time.monotonic()
         client = await self._client()
@@ -700,7 +783,7 @@ class OpenAIClient:
             payload = {
                 "model": self.model,
                 "instructions": system,
-                "input": _responses_input(user, images or []),
+                "input": _responses_input(user, images or [], history),
                 "max_output_tokens": max_output_tokens,
                 "text": {
                     "format": {
@@ -717,7 +800,7 @@ class OpenAIClient:
             path = "/chat/completions"
             payload = {
                 "model": self.model,
-                "messages": _chat_messages(system, user, images or []),
+                "messages": _chat_messages(system, user, images or [], history),
                 "max_completion_tokens": max_output_tokens,
                 "response_format": {
                     "type": "json_schema",
@@ -740,7 +823,10 @@ class OpenAIClient:
         if response.status_code >= 500:
             raise LLMError(f"provider error {response.status_code}: {response.text[:300]}")
         if response.status_code >= 400:
-            raise LLMError(f"request rejected {response.status_code}: {response.text[:500]}")
+            raise RequestRejectedError(
+                response.status_code,
+                f"request rejected {response.status_code}: {response.text[:500]}",
+            )
 
         body = response.json()
         text, tokens_in, tokens_out = _extract_text(surface, body)
@@ -858,26 +944,42 @@ class OpenAIClient:
 # --------------------------------------------------------------------------
 
 
-def _responses_input(user: str, images: list[str]) -> list[dict[str, Any]]:
+def _responses_input(
+    user: str, images: list[str], history: Sequence[ChatTurn] = ()
+) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    for turn in history:
+        if turn.role == "assistant":
+            items.append(
+                {"role": "assistant", "content": [{"type": "output_text", "text": turn.text}]}
+            )
+        else:
+            items.append(
+                {"role": "user", "content": [{"type": "input_text", "text": turn.text}]}
+            )
     content: list[dict[str, Any]] = [{"type": "input_text", "text": user}]
     for image in images:
         content.append({"type": "input_image", "image_url": image})
-    return [{"role": "user", "content": content}]
+    items.append({"role": "user", "content": content})
+    return items
 
 
-def _chat_messages(system: str, user: str, images: list[str]) -> list[dict[str, Any]]:
+def _chat_messages(
+    system: str, user: str, images: list[str], history: Sequence[ChatTurn] = ()
+) -> list[dict[str, Any]]:
+    messages: list[dict[str, Any]] = [{"role": "system", "content": system}]
+    for turn in history:
+        messages.append(
+            {"role": "assistant" if turn.role == "assistant" else "user", "content": turn.text}
+        )
     if not images:
-        return [
-            {"role": "system", "content": system},
-            {"role": "user", "content": user},
-        ]
+        messages.append({"role": "user", "content": user})
+        return messages
     content: list[dict[str, Any]] = [{"type": "text", "text": user}]
     for image in images:
         content.append({"type": "image_url", "image_url": {"url": image}})
-    return [
-        {"role": "system", "content": system},
-        {"role": "user", "content": content},
-    ]
+    messages.append({"role": "user", "content": content})
+    return messages
 
 
 def _extract_text(surface: ApiSurface, body: dict[str, Any]) -> tuple[str, int, int]:
@@ -974,17 +1076,20 @@ def _estimate_cost(model: str, tokens_in: int, tokens_out: int) -> Decimal:
 
 __all__ = [
     "ApiSurface",
+    "ChatTurn",
     "CircuitBreaker",
     "CircuitOpenError",
     "LLMError",
     "LLMResult",
     "LLMUnavailable",
+    "MeetingCancelledError",
     "ModelCapabilities",
     "OpenAIClient",
     "OUTPUT_TOKEN_BUDGETS",
     "PriorityQueue",
     "REASONING_EFFORTS",
     "RateLimitedError",
+    "RequestRejectedError",
     "SchemaValidationError",
     "StuckAgentDetector",
 ]

@@ -102,3 +102,22 @@ A meeting is triggered when a deterministic setup (`S0`–`S4`) fires on a symbo
 - Invoked asynchronously when a position closes (`CLOSED -> REVIEWED`) and periodically over rejected/expired plans.
 - Scores each voter's accuracy, tracks confidence calibration (expected vs realized win rate by confidence bucket), and evaluates whether rejected plans would have won or lost.
 - Produces observations. A candidate rule modification requires `sample_size >= 30` supporting closed trades, is stored as a versioned `ChallengerRule` in PAPER alongside the baseline, and supports instant rollback.
+
+---
+
+## 5. Agent Runtime: Retries and Memory (`src/neeldesk/agents/session.py`)
+
+Every agent talks to the model through an `AgentSession`, one per `(meeting, role)`.
+
+- **Retries.** A failed call (provider 5xx such as `No routing targets are currently available`, transport errors, an open circuit breaker) is retried with exponential backoff and jitter. The wait for an open breaker is at least its remaining cooldown. A retry never starts if it cannot finish inside the meeting deadline, and a timeout or a cancelled meeting is never retried. A request the provider itself rejected (400/401/403) is not retried.
+- **Repair in context.** If the reply is not valid JSON or does not satisfy the role's schema, the session sends the bad reply back with the exact validation error and asks the model to fix it. The fix-up happens inside the same conversation; the failed attempt is not kept in memory.
+- **Memory.** Each agent keeps its own accepted questions and answers for the rest of the meeting: an analyst remembers its report when it debates and votes, the Head Trader remembers its vote when it writes and revises the plan, the Critic remembers its veto when it reviews the revision. Sessions never cross roles, so Stage 1 isolation is unchanged. Memory is cleared when the meeting ends.
+- **Bounds.** Memory has a character budget (oldest exchanges dropped first). If the provider reports the context as too large, the agent forgets its history once and continues statelessly.
+- **Still fail-closed.** Retries only repeat a *failed* call. When they are used up, the original error is raised and the meeting ends as `NO_TRADE` exactly as in section 3.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `AI_AGENT_MAX_ATTEMPTS` | `4` | Total tries of one question (first call included) |
+| `AI_RETRY_BASE_SECONDS` / `AI_RETRY_MAX_SECONDS` | `2` / `30` | Backoff start and cap |
+| `AI_AGENT_REPAIR_TURNS` | `2` | Fix-up turns allowed for an unusable reply |
+| `AI_AGENT_HISTORY_CHARS` | `300000` | Per-agent memory budget; `0` turns memory off |

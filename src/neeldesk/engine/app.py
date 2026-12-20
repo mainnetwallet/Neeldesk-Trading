@@ -354,6 +354,7 @@ class EngineRuntime:
         try:
             from neeldesk.agents.llm import OpenAIClient
             from neeldesk.agents.meeting import MeetingRunner
+            from neeldesk.agents.session import RetryPolicy
         except Exception as exc:  # pragma: no cover - import guard
             logger.warning("AI meeting layer unavailable (%s)", exc)
             return
@@ -367,6 +368,7 @@ class EngineRuntime:
                 validator=self.validator,
                 news_provider_configured=self.settings.news_configured,
                 activity=self.agent_activity,
+                retry_policy=RetryPolicy.from_settings(self.settings),
             )
             logger.info("AI meeting layer ready (model %s)", self.settings.openai_model)
         except Exception as exc:

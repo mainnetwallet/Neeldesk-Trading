@@ -194,6 +194,7 @@ class ScriptedModel:
         self.probe_payload = probe_payload or {"ok": True}
         self.fail_on = fail_on or set()
         self.calls: list[tuple[str, str]] = []
+        self.histories: list[tuple[str, list[Any]]] = []
         self.cost_total = Decimal("0")
 
         class _Capabilities:
@@ -232,12 +233,15 @@ class ScriptedModel:
         images: list[str] | None = None,
         dedupe_key: str | None = None,
         timeout_seconds: float | None = None,
+        history: Any = None,
     ) -> Any:
         from neeldesk.agents.llm import ApiSurface, LLMResult
 
         key = schema_name.replace("_", ":", 1) if ":" in schema_name else schema_name
         lookup = schema_name if schema_name in self.payloads else key
         self.calls.append((lookup, user))
+        #: The conversation each call was given (the agent's earlier turns).
+        self.histories.append((role, list(history or [])))
         if lookup in self.fail_on:
             raise RuntimeError(f"scripted failure for {lookup}")
         if lookup not in self.payloads:

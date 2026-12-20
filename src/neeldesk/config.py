@@ -202,6 +202,14 @@ class Settings(BaseSettings):
         default=5, alias="AI_SCHEMA_FAILURE_BREAKER_THRESHOLD"
     )
     ai_cost_alert_usd: Decimal = Field(default=Decimal("50.00"), alias="AI_COST_ALERT_USD")
+    # Agent runtime: how a failed agent call is retried and how much each agent
+    # remembers within a meeting.  Operational controls, not budgets.
+    ai_agent_max_attempts: int = Field(default=4, alias="AI_AGENT_MAX_ATTEMPTS", ge=1, le=10)
+    ai_retry_base_seconds: float = Field(default=2.0, alias="AI_RETRY_BASE_SECONDS", ge=0)
+    ai_retry_max_seconds: float = Field(default=30.0, alias="AI_RETRY_MAX_SECONDS", ge=0)
+    ai_agent_repair_turns: int = Field(default=2, alias="AI_AGENT_REPAIR_TURNS", ge=0, le=5)
+    #: Character budget of one agent's remembered conversation; 0 turns memory off.
+    ai_agent_history_chars: int = Field(default=300000, alias="AI_AGENT_HISTORY_CHARS", ge=0)
 
     # -- 5. Database -------------------------------------------------------
     database_url: str = Field(

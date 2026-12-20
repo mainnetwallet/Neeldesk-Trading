@@ -36,7 +36,7 @@ from enum import Enum
 from typing import Any
 
 from neeldesk.agents.activity import AgentActivityTracker
-from neeldesk.agents.llm import LLMError, LLMResult, LLMUnavailable, OpenAIClient
+from neeldesk.agents.llm import LLMError, LLMUnavailable, OpenAIClient
 from neeldesk.agents.prompts import PROMPT_VERSION, build_system_prompt
 from neeldesk.agents.schemas import (
     AGENT_SCHEMAS,
@@ -54,6 +54,7 @@ from neeldesk.agents.schemas import (
     model_for,
     schema_for,
 )
+from neeldesk.agents.session import AgentSession, RetryPolicy
 from neeldesk.config import Direction
 from neeldesk.execution.validator import OrderValidator, RejectCode, ValidationResult
 from neeldesk.money import to_decimal
@@ -187,10 +188,17 @@ class MeetingRunner:
         min_voters: int = 3,
         news_provider_configured: bool = False,
         activity: AgentActivityTracker | None = None,
+        retry_policy: RetryPolicy | None = None,
     ) -> None:
         self.client = client
         #: Optional live "who is doing what" feed for the dashboard's Agents page.
         self.activity = activity
+        #: How hard a failed agent call is retried, and how much each agent remembers.
+        self.retry_policy = retry_policy or RetryPolicy()
+        #: One conversation per (meeting, agent); an agent keeps its context across
+        #: every stage it takes part in.  Sessions never cross agents, so the Stage 1
+        #: isolation rule still holds.
+        self._sessions: dict[tuple[str, str], AgentSession] = {}
         self._symbol: str | None = None
         self._meeting_id: str | None = None
         self.validator = validator or OrderValidator()
@@ -232,6 +240,9 @@ class MeetingRunner:
             outcome.elapsed_seconds = round(time.monotonic() - started, 2)
             if outcome.status is MeetingStatus.RUNNING:
                 outcome.status = MeetingStatus.COMPLETED
+            # The agents' memory belongs to this meeting only.
+            for key in [k for k in self._sessions if k[0] == request.meeting_id]:
+                del self._sessions[key]
         return outcome
 
     # ------------------------------------------------------------------
@@ -946,6 +957,7 @@ class MeetingRunner:
         dedupe = f"{meeting_id}:{role}:{round_no}:{dedupe_suffix}" if dedupe_suffix else None
         activity = self.activity
         symbol = self._symbol
+        session = self._session_for(meeting_id, role)
         if activity is not None:
             task = key.replace("_", " ").replace(":", " / ")
             activity.started(
@@ -955,11 +967,13 @@ class MeetingRunner:
                 meeting_id=meeting_id,
             )
         try:
-            result: LLMResult = await self.client.call(
-                role=role,
-                meeting_id=meeting_id,
-                system=build_system_prompt(role),
-                user=user,
+            # The session retries failed calls, asks the model to fix an unusable
+            # reply inside the same conversation, validates the payload against the
+            # role's schema (filling the cosmetic ``role`` field the model may omit),
+            # and remembers the exchange for this agent's later stages.
+            answer = await session.ask(
+                user,
+                model_cls=model_cls,
                 schema=schema,
                 schema_name=key.replace(":", "_"),
                 priority=priority,
@@ -977,23 +991,54 @@ class MeetingRunner:
                 )
             raise
         if activity is not None:
+            suffix = ""
+            if answer.retries or answer.repairs:
+                suffix = f" after {answer.retries} retr{'y' if answer.retries == 1 else 'ies'}"
+                if answer.repairs:
+                    suffix += f" and {answer.repairs} fix-up turn{'s' if answer.repairs != 1 else ''}"
             activity.finished(
                 role,
                 summary=f"Answered {key.replace('_', ' ').replace(':', ' / ')}"
-                + (f" on {symbol}" if symbol else ""),
+                + (f" on {symbol}" if symbol else "")
+                + suffix,
                 symbol=symbol,
                 meeting_id=meeting_id,
-                tokens_in=getattr(result, "tokens_in", 0) or 0,
-                tokens_out=getattr(result, "tokens_out", 0) or 0,
+                tokens_in=answer.tokens_in,
+                tokens_out=answer.tokens_out,
             )
-        if result.parsed is None:
-            raise LLMError(f"{role} returned no parsable payload")
-        payload = dict(result.parsed)
-        # The schema pins `role` to a literal per class; fill it when the model
-        # omits it rather than failing the whole meeting for a cosmetic field.
-        if "role" in model_cls.model_fields and "role" not in payload:
-            payload["role"] = role
-        return model_cls.model_validate(payload)
+        return answer.value
+
+    def _session_for(self, meeting_id: str, role: str) -> AgentSession:
+        """The agent's conversation for this meeting, created on first use."""
+        key = (meeting_id, role)
+        session = self._sessions.get(key)
+        if session is None:
+            symbol = self._symbol
+
+            def on_event(kind: str, data: dict[str, Any]) -> None:
+                if self.activity is None:
+                    return
+                if kind == "retry":
+                    text = (
+                        f"Retrying in {data['delay']}s (attempt {data['attempt']}/"
+                        f"{data['max_attempts']}): {data['error']}"
+                    )
+                elif kind == "repair":
+                    text = f"Reply rejected, asking for a fix ({data['attempt']}/{data['max']}): {data['problem']}"
+                else:
+                    text = f"Memory reset: {data.get('reason', kind)}"
+                self.activity.note(role, text, symbol=symbol, meeting_id=meeting_id)
+
+            session = AgentSession(
+                self.client,
+                role=role,
+                meeting_id=meeting_id,
+                system=build_system_prompt(role),
+                policy=self.retry_policy,
+                on_event=on_event,
+            )
+            self._sessions[key] = session
+        return session
 
     def _add(
         self,
