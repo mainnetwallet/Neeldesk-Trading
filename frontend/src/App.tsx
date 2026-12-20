@@ -56,6 +56,8 @@ export function App() {
   const [loginRateLimited, setLoginRateLimited] = useState(false);
   const [loginBusy, setLoginBusy] = useState(false);
 
+  const [toggleError, setToggleError] = useState<string | null>(null);
+
   const [liveModalOpen, setLiveModalOpen] = useState(false);
   const [liveGate, setLiveGate] = useState<LiveGateResponse | null>(null);
   const [liveGateError, setLiveGateError] = useState<string | null>(null);
@@ -249,6 +251,7 @@ export function App() {
         return;
       }
       void (async () => {
+        setToggleError(null);
         try {
           await api.toggleBook(book, next);
           dispatch({ type: 'book/enabled', book, enabled: next });
@@ -256,6 +259,8 @@ export function App() {
           if (e instanceof ApiError && e.isReauthRequired) {
             setReauthReason('Changing the LIVE book state requires a fresh re-authentication.');
             setReauthOpen(true);
+          } else {
+            setToggleError(`${next ? 'Start' : 'Stop'} ${book} failed: ${errorMessage(e)}`);
           }
         }
       })();
@@ -356,6 +361,17 @@ export function App() {
           onOpenSettings={() => navigate('settings')}
           criticalAlerts={criticalAlerts}
         />
+
+        {toggleError ? (
+          <div
+            role="alert"
+            className="px-2 py-1 text-xs border-b border-line bg-panel text-ink cursor-pointer"
+            data-testid="toggle-error"
+            onClick={() => setToggleError(null)}
+          >
+            {toggleError} (tap to dismiss)
+          </div>
+        ) : null}
 
         <div className="flex flex-1 min-h-0 max-[480px]:flex-col overflow-hidden max-[480px]:overflow-visible">
           <LeftNav

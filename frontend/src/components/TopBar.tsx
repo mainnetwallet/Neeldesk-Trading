@@ -77,6 +77,7 @@ export function TopBar({
   const book = activeBook === 'LIVE' ? liveBook : paperBook;
   const staleFeeds = status ? FEEDS.filter((f) => status.feeds?.[f]?.stale).length : 0;
   const maxLatency = status ? Math.max(...FEEDS.map((f) => status.feeds?.[f]?.latency_ms ?? 0)) : null;
+  const paperOn = paperBook?.enabled === true;
   const killState = status?.kill_switch.state ?? 'IDLE';
   const killActive = killState !== 'IDLE';
 
@@ -134,6 +135,27 @@ export function TopBar({
             LIVE gate blocks enabling it stays focusable and opens the confirmation dialog,
             which states the reason and shows the /api/live/gate checks plus the PAPER
             evidence — the operator must be able to read why LIVE is unavailable. */}
+        {/* Start / stop the PAPER book. Stopping blocks new entries; open positions and their
+            stops stay managed. */}
+        <button
+          type="button"
+          className={`btn ${paperOn ? '' : 'btn-ok'}`}
+          role="switch"
+          aria-checked={paperOn}
+          aria-label={paperOn ? 'Stop PAPER trading' : 'Start PAPER trading'}
+          disabled={killActive}
+          title={
+            killActive
+              ? 'PAPER toggle is locked while the kill switch is running'
+              : paperOn
+                ? 'Stop PAPER trading: no new entries, open positions stay managed'
+                : 'Start PAPER trading'
+          }
+          onClick={() => onRequestToggleBook('PAPER', !paperOn)}
+          data-testid="toggle-paper"
+        >
+          {paperOn ? '■ Stop PAPER' : '▶ Start PAPER'}
+        </button>
         <button
           type="button"
           className="btn"
@@ -141,10 +163,10 @@ export function TopBar({
           aria-checked={liveOn}
           aria-label={
             liveOn
-              ? 'Disable LIVE trading'
+              ? 'Stop LIVE trading'
               : liveAllowed
-                ? 'Enable LIVE trading'
-                : `Enable LIVE trading — currently blocked: ${liveBlockReason ?? 'not permitted'}`
+                ? 'Start LIVE trading'
+                : `Start LIVE trading — currently blocked: ${liveBlockReason ?? 'not permitted'}`
           }
           disabled={killActive}
           title={
@@ -156,7 +178,7 @@ export function TopBar({
           data-testid="toggle-live"
           data-live-allowed={liveAllowed ? 'true' : 'false'}
         >
-          {liveOn ? 'LIVE ON' : 'LIVE OFF'}
+          {liveOn ? '■ Stop LIVE' : '▶ Start LIVE'}
         </button>
         {liveOn ? <Tag kind="live">LIVE</Tag> : <Tag kind="paper">PAPER</Tag>}
       </div>
