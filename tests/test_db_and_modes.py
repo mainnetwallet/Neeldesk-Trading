@@ -309,3 +309,20 @@ async def test_preflight_never_places_an_order(settings: Settings) -> None:
     assert result.passed, [c.to_dict() for c in result.failures]
     # Only read-only calls were made — never place_order / cancel / set_leverage.
     assert set(rest.calls) <= {"sync_time", "exchangeInfo", "account", "apiRestrictions"}
+
+
+@pytest.mark.parametrize(
+    "pasted",
+    ["KEY123abc\r", " KEY123abc ", '"KEY123abc"', "'KEY123abc'", "KEY123\nabc", "KEY123abc\n"],
+)
+def test_pasted_binance_credentials_are_cleaned(settings: Settings, pasted: str) -> None:
+    cleaned = Settings(
+        **{
+            **settings.model_dump(by_alias=True, mode="python"),
+            "BINANCE_API_KEY": pasted,
+            "BINANCE_API_SECRET": pasted,
+        },
+        _env_file=None,
+    )
+    assert cleaned.binance_api_key == "KEY123abc"
+    assert cleaned.binance_api_secret == "KEY123abc"

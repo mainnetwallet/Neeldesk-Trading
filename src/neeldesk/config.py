@@ -297,6 +297,22 @@ class Settings(BaseSettings):
     # Validators
     # ------------------------------------------------------------------
 
+    @field_validator("binance_api_key", "binance_api_secret", mode="before")
+    @classmethod
+    def _clean_binance_credential(cls, value: Any) -> Any:
+        """Drop whitespace and wrapping quotes from a pasted API key or secret.
+
+        A key never contains whitespace, but a phone paste or a Windows (CRLF) ``.env``
+        easily adds a trailing ``\\r``/space, a stray line break or wrapping quotes, and
+        Binance then answers ``-2014 API-key format invalid``.
+        """
+        if not isinstance(value, str):
+            return value
+        cleaned = "".join(value.split())
+        if len(cleaned) >= 2 and cleaned[0] == cleaned[-1] and cleaned[0] in "\"'":
+            cleaned = cleaned[1:-1]
+        return cleaned
+
     @field_validator("display_tz")
     @classmethod
     def _validate_tz(cls, value: str) -> str:
