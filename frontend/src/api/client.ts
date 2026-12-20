@@ -267,8 +267,10 @@ export const api = {
 
   /* ---- §7 Performance & measurement ------------------------------ */
 
-  performance: (window: PerfWindow = 'all', signal?: AbortSignal) =>
-    apiRequest<PerformanceResponse>(`/api/performance${buildQuery({ window })}`, { signal }),
+  performance: async (window: PerfWindow = 'all', signal?: AbortSignal) =>
+    normalizePerformance(
+      await apiRequest<PerformanceResponse>(`/api/performance${buildQuery({ window })}`, { signal }),
+    ),
 
   playbook: (signal?: AbortSignal) => apiRequest<PlaybookResponse>('/api/playbook', { signal }),
 
@@ -301,3 +303,48 @@ export type Api = typeof api;
 
 /** Money helpers re-exported here so callers can `import { formatMoney } from '../api/client'`. */
 export { formatMoney, formatDecimal, formatPrice, formatQty, formatPct, formatRatio } from '../lib/decimal';
+
+/**
+ * Defensive normalisation of `GET /api/performance`.
+ *
+ * Contract §7 says `series.equity` / `series.drawdown` are flat arrays tagged with `book`.
+ * A server that sends `{ PAPER: [...], LIVE: [...] }` (or omits a field) must never be able
+ * to crash the render, so both shapes are accepted and every field gets a safe default.
+ */
+export function normalizePerformance(raw: Partial<PerformanceResponse> | null | undefined): PerformanceResponse {
+  const flatten = <T extends { ts: string; book: string }>(input: unknown): T[] => {
+    if (Array.isArray(input)) return input as T[];
+    if (input && typeof input === 'object') {
+      return Object.entries(input as Record<string, unknown>).flatMap(([book, points]) =>
+        Array.isArray(points) ? points.map((p) => ({ book, ...(p as object) }) as T) : [],
+      );
+    }
+    return [];
+  };
+  const r = (raw ?? {}) as Partial<PerformanceResponse>;
+  return {
+    window: r.window ?? 'all',
+    series: {
+      equity: flatten(r.series?.equity),
+      drawdown: flatten(r.series?.drawdown),
+    },
+    books: Array.isArray(r.books) ? r.books : [],
+    by_setup: Array.isArray(r.by_setup) ? r.by_setup : [],
+    by_symbol: Array.isArray(r.by_symbol) ? r.by_symbol : [],
+    by_regime: Array.isArray(r.by_regime) ? r.by_regime : [],
+    versus_shadow: {
+      ai_net_pct: 0,
+      shadow_net_pct: 0,
+      verdict: 'insufficient data',
+      sample_size_ok: false,
+      ...(r.versus_shadow ?? {}),
+    },
+    versus_buy_hold: {
+      symbol: 'BTCUSDT',
+      buy_hold_pct: 0,
+      ai_pct: 0,
+      vol_matched: false,
+      ...(r.versus_buy_hold ?? {}),
+    },
+  };
+}

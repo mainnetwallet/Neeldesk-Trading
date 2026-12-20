@@ -1080,20 +1080,69 @@ class EngineRuntime:
         return {"events": list(reversed(events))}
 
     async def performance_payload(self, window: str) -> dict[str, Any]:
-        series = {
-            book.value: self.equity_points.get(book, []) for book in self.executors
-        }
+        """Contract §7 shape: flat ``series`` arrays tagged with ``book`` and per-book stats."""
+        cutoff: datetime | None = None
+        now = datetime.now(tz=UTC)
+        if window == "today":
+            cutoff = now.replace(hour=0, minute=0, second=0, microsecond=0)
+        elif window in {"7d", "30d"}:
+            cutoff = now - timedelta(days=int(window[:-1]))
+
+        equity: list[dict[str, Any]] = []
+        drawdown: list[dict[str, Any]] = []
+        for book, points in self.equity_points.items():
+            for point in points:
+                if cutoff is not None:
+                    try:
+                        if datetime.fromisoformat(point["ts"]) < cutoff:
+                            continue
+                    except (KeyError, ValueError):
+                        continue
+                equity.append({"ts": point["ts"], "book": book.value, "value": point["value"]})
+                drawdown.append(
+                    {"ts": point["ts"], "book": book.value, "value": -abs(float(point.get("drawdown_pct", 0.0)))}
+                )
+
+        books: list[dict[str, Any]] = []
+        for book, executor in self.executors.items():
+            snap = await executor.snapshot()
+            books.append(
+                {
+                    "book": book.value,
+                    "label": f"AI {book.value}",
+                    "net_pnl": format(snap.day_pnl, "f"),
+                    "fees": format(snap.fees_paid, "f"),
+                    "funding": format(snap.funding_paid, "f"),
+                    "ai_cost": "0",
+                    "trades": 0,
+                    "sample_size_ok": False,
+                    "win_rate": None,
+                    "expectancy_r": None,
+                    "profit_factor": None,
+                    "sharpe": None,
+                    "max_drawdown_pct": snap.drawdown_pct,
+                    "avg_r": None,
+                }
+            )
         return {
             "window": window,
-            "series": {"equity": series, "drawdown": {}},
-            "books": [
-                (await executor.snapshot()).to_dict() for executor in self.executors.values()
-            ],
+            "series": {"equity": equity, "drawdown": drawdown},
+            "books": books,
             "by_setup": [],
             "by_symbol": [],
             "by_regime": [],
-            "versus_shadow": {},
-            "versus_buy_hold": {},
+            "versus_shadow": {
+                "ai_net_pct": 0.0,
+                "shadow_net_pct": 0.0,
+                "verdict": "insufficient data",
+                "sample_size_ok": False,
+            },
+            "versus_buy_hold": {
+                "symbol": "BTCUSDT",
+                "buy_hold_pct": 0.0,
+                "ai_pct": 0.0,
+                "vol_matched": False,
+            },
         }
 
     def snapshot(self) -> dict[str, Any]:

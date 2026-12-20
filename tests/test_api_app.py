@@ -196,3 +196,25 @@ def test_performance_returns_full_contract_shape(authed: TestClient) -> None:
 def test_logout_clears_the_session(authed: TestClient) -> None:
     assert authed.post("/api/auth/logout").status_code == 200
     assert authed.get("/api/status").status_code == 401
+
+
+async def test_runtime_performance_payload_matches_contract(settings: Settings) -> None:
+    """series.equity/drawdown must be flat arrays tagged with ``book`` (a dict crashed the desk)."""
+    from neeldesk.engine.app import EngineRuntime
+
+    paper = PaperExecutor(start_balance=Decimal("100"), filters={})
+    runtime = EngineRuntime.__new__(EngineRuntime)
+    runtime.executors = {Book.PAPER: paper}
+    runtime.equity_points = {
+        Book.PAPER: [{"ts": "2999-01-01T00:00:00+00:00", "value": "100", "drawdown_pct": 0.5}]
+    }
+    payload = await runtime.performance_payload("all")
+    assert isinstance(payload["series"]["equity"], list)
+    assert payload["series"]["equity"][0] == {
+        "ts": "2999-01-01T00:00:00+00:00",
+        "book": "PAPER",
+        "value": "100",
+    }
+    assert payload["series"]["drawdown"][0]["value"] == -0.5
+    assert payload["books"][0]["book"] == "PAPER"
+    assert payload["versus_shadow"]["verdict"]
