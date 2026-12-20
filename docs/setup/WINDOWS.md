@@ -41,23 +41,16 @@ git clone https://github.com/mainnetwallet/Neeldesk-Trading.git
 cd Neeldesk-Trading
 ```
 
-### 1c. Configure (one value to add)
+### 1c. Configure (nothing to edit)
 
 ```powershell
 Copy-Item .env.example .env
-
-# Adds your AI key (UTF-8 without BOM, safe on PowerShell 5.1). Replace YOUR_KEY first.
-$p = Join-Path (Get-Location) ".env"
-$t = [IO.File]::ReadAllText($p, [Text.Encoding]::UTF8) -replace '(?m)^OPENAI_API_KEY=.*$', 'OPENAI_API_KEY=YOUR_KEY'
-[IO.File]::WriteAllText($p, $t, (New-Object Text.UTF8Encoding($false)))
 ```
 
-Replace `YOUR_KEY` with your AI router key. That is the only value you add.
-
 `.env.example` is already set for testing: SQLite database, the AI router
-(`https://apirouterclaude.onrender.com/v1`), `NEELDESK_ENV=demo`, `ALLOW_LIVE=false`, and a
-preset session secret. Dashboard login: user `admin`, password
-`1234`.
+(`https://apirouterclaude.onrender.com/v1`) with its key, `NEELDESK_ENV=demo`,
+`ALLOW_LIVE=false`, and a preset session secret. Dashboard login: user `admin`,
+password `1234`.
 
 The Binance keys are still placeholders, so the dashboard and PAPER book run but exchange
 calls that need a key will fail. Add your **demo/testnet** `BINANCE_API_KEY` /
