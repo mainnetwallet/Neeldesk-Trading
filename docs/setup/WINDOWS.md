@@ -41,30 +41,30 @@ git clone https://github.com/mainnetwallet/Neeldesk-Trading.git
 cd Neeldesk-Trading
 ```
 
-### 1c. Configure
+### 1c. Configure (test setup: nothing to edit)
 
 ```powershell
-Copy-Item .env.example .env
+Copy-Item deploy\env.test .env
 
-# Sets DATABASE_URL to SQLite for you (UTF-8 without BOM, safe on PowerShell 5.1)
+# Adds your AI key (UTF-8 without BOM, safe on PowerShell 5.1). Replace YOUR_KEY first.
 $p = Join-Path (Get-Location) ".env"
-$t = [IO.File]::ReadAllText($p, [Text.Encoding]::UTF8) -replace '(?m)^DATABASE_URL=.*$', 'DATABASE_URL=sqlite+aiosqlite:///./neeldesk.db'
+$t = [IO.File]::ReadAllText($p, [Text.Encoding]::UTF8) -replace '(?m)^OPENAI_API_KEY=.*$', 'OPENAI_API_KEY=YOUR_KEY'
 [IO.File]::WriteAllText($p, $t, (New-Object Text.UTF8Encoding($false)))
-
-notepad .env
 ```
 
-The block above sets `DATABASE_URL` to SQLite for you, so leave that line alone. In
-Notepad, change these lines and save:
+Replace `YOUR_KEY` with your AI router key. That is the only value you add.
 
-| Line | Set it to |
-|---|---|
-| `DASHBOARD_ADMIN_PASSWORD` | your own password |
-| `SESSION_SECRET_KEY` | a long random string (make one with `python -c "import secrets; print(secrets.token_hex(32))"`) |
-| `BINANCE_API_KEY` / `BINANCE_API_SECRET` | your **demo/testnet** key |
-| `OPENAI_API_KEY` | your key |
+The test file is already set for a SQLite database, the AI router
+(`https://apirouterclaude.onrender.com/v1`), `NEELDESK_ENV=demo`, `ALLOW_LIVE=false`, and an
+automatically generated session secret. Dashboard login: user `admin`, password
+`neeldesk-test`.
 
-Leave `NEELDESK_ENV=demo` and `ALLOW_LIVE=false`.
+The Binance keys are blank, so the dashboard and PAPER book run but exchange calls that
+need a key will fail. Add your **demo/testnet** `BINANCE_API_KEY` / `BINANCE_API_SECRET`
+later with `notepad .env`. If your router uses a different model name, set `OPENAI_MODEL` too.
+
+`deploy/env.test` is for local testing only. It has a well-known dashboard password.
+Never use it for LIVE.
 
 ### 1d. Install and run
 
@@ -75,7 +75,7 @@ powershell -ExecutionPolicy Bypass -File .\neeldesk.ps1 start
 
 `setup` takes several minutes (Python packages and the dashboard build). When `start`
 prints `Dashboard listening on http://127.0.0.1:8420`, open that address in your browser
-and log in as `admin` with your password.
+and log in as `admin` with password `neeldesk-test`.
 
 If Windows Firewall asks about Python, choose **Private networks** only.
 

@@ -46,27 +46,28 @@ Only if you used the `uv` fallback above, also create the Python 3.12 environmen
 uv venv --python 3.12 .venv
 ```
 
-### 1c. Configure
+### 1c. Configure (test setup: nothing to edit)
 
 ```bash
-cp .env.example .env
-chmod 600 .env
-sed -i 's#^DATABASE_URL=.*#DATABASE_URL=sqlite+aiosqlite:///./neeldesk.db#' .env
-nano .env
+cp deploy/env.test .env
+sed -i 's#^OPENAI_API_KEY=.*#OPENAI_API_KEY=YOUR_KEY#' .env
 ```
 
-The `sed` line sets `DATABASE_URL` to SQLite for you (fine for PAPER / demo), so leave
-that line alone. For LIVE you will switch it to PostgreSQL in step 1d. In nano, change
-these lines (save with `Ctrl+O`, `Enter`, then `Ctrl+X`):
+Replace `YOUR_KEY` with your AI router key, then run `chmod 600 .env`. That is the only value you add.
 
-| Line | Set it to |
-|---|---|
-| `DASHBOARD_ADMIN_PASSWORD` | your own password |
-| `SESSION_SECRET_KEY` | output of `openssl rand -hex 32` |
-| `BINANCE_API_KEY` / `BINANCE_API_SECRET` | your **demo/testnet** key first |
-| `OPENAI_API_KEY` | your key |
+The test file is already set for a SQLite database, the AI router
+(`https://apirouterclaude.onrender.com/v1`), `NEELDESK_ENV=demo`, `ALLOW_LIVE=false`, and an
+automatically generated session secret. Dashboard login: user `admin`, password
+`neeldesk-test`.
 
-Leave `NEELDESK_ENV=demo` and `ALLOW_LIVE=false` until you have read `RUNBOOK.md`.
+The Binance keys are blank, so the dashboard and PAPER book run but exchange calls that
+need a key will fail. Add your **demo/testnet** `BINANCE_API_KEY` / `BINANCE_API_SECRET`
+later with `nano .env`. If your router uses a different model name, set `OPENAI_MODEL` too.
+
+`deploy/env.test` is for local testing only. It has a well-known dashboard password.
+Never use it for LIVE.
+
+For a LIVE host, start from `.env.example` instead and follow `RUNBOOK.md`.
 
 ### 1d. (Only for LIVE) use PostgreSQL instead of SQLite
 
