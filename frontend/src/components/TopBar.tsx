@@ -78,6 +78,8 @@ export function TopBar({
   const staleFeeds = status ? FEEDS.filter((f) => status.feeds?.[f]?.stale).length : 0;
   const maxLatency = status ? Math.max(...FEEDS.map((f) => status.feeds?.[f]?.latency_ms ?? 0)) : null;
   const paperOn = paperBook?.enabled === true;
+  const viewingLive = activeBook === 'LIVE';
+  const selectedOn = viewingLive ? liveOn : paperOn;
   const killState = status?.kill_switch.state ?? 'IDLE';
   const killActive = killState !== 'IDLE';
 
@@ -135,50 +137,39 @@ export function TopBar({
             LIVE gate blocks enabling it stays focusable and opens the confirmation dialog,
             which states the reason and shows the /api/live/gate checks plus the PAPER
             evidence — the operator must be able to read why LIVE is unavailable. */}
-        {/* Start / stop the PAPER book. Stopping blocks new entries; open positions and their
-            stops stay managed. */}
+        {/* ONE start/stop switch for whichever book is selected above (PAPER or LIVE).
+            Stopping blocks new entries; open positions and their stops stay managed.
+            It is only natively disabled while the kill switch is running. When the LIVE
+            gate blocks enabling, it stays focusable and opens the confirmation dialog,
+            which states the reason and shows the /api/live/gate checks plus the PAPER
+            evidence — the operator must be able to read why LIVE is unavailable. */}
         <button
           type="button"
-          className={`btn ${paperOn ? '' : 'btn-ok'}`}
+          className={`btn ${viewingLive ? (liveOn ? 'btn-danger' : '') : paperOn ? '' : 'btn-ok'}`}
           role="switch"
-          aria-checked={paperOn}
-          aria-label={paperOn ? 'Stop PAPER trading' : 'Start PAPER trading'}
-          disabled={killActive}
-          title={
-            killActive
-              ? 'PAPER toggle is locked while the kill switch is running'
-              : paperOn
-                ? 'Stop PAPER trading: no new entries, open positions stay managed'
-                : 'Start PAPER trading'
-          }
-          onClick={() => onRequestToggleBook('PAPER', !paperOn)}
-          data-testid="toggle-paper"
-        >
-          {paperOn ? '■ Stop PAPER' : '▶ Start PAPER'}
-        </button>
-        <button
-          type="button"
-          className="btn"
-          role="switch"
-          aria-checked={liveOn}
+          aria-checked={selectedOn}
           aria-label={
-            liveOn
-              ? 'Stop LIVE trading'
-              : liveAllowed
-                ? 'Start LIVE trading'
-                : `Start LIVE trading — currently blocked: ${liveBlockReason ?? 'not permitted'}`
+            selectedOn
+              ? `Stop ${activeBook} trading`
+              : viewingLive && !liveAllowed
+                ? `Start LIVE trading — currently blocked: ${liveBlockReason ?? 'not permitted'}`
+                : `Start ${activeBook} trading`
           }
           disabled={killActive}
           title={
             killActive
-              ? 'LIVE toggle is locked while the kill switch is running'
-              : (liveDisabledReason ?? (liveOn ? 'Disable LIVE trading' : 'Enable LIVE trading'))
+              ? `${activeBook} toggle is locked while the kill switch is running`
+              : viewingLive
+                ? (liveDisabledReason ?? (liveOn ? 'Stop LIVE trading' : 'Start LIVE trading'))
+                : paperOn
+                  ? 'Stop PAPER trading: no new entries, open positions stay managed'
+                  : 'Start PAPER trading'
           }
-          onClick={() => onRequestToggleBook('LIVE', !liveOn)}
-          data-testid="toggle-live"
+          onClick={() => onRequestToggleBook(activeBook, !selectedOn)}
+          data-testid="toggle-book"
           data-live-allowed={liveAllowed ? 'true' : 'false'}
         >
-          {liveOn ? '■ Stop LIVE' : '▶ Start LIVE'}
+          {selectedOn ? `■ Stop ${activeBook}` : `▶ Start ${activeBook}`}
         </button>
         {liveOn ? <Tag kind="live">LIVE</Tag> : <Tag kind="paper">PAPER</Tag>}
       </div>

@@ -19,12 +19,12 @@ const book = (name: 'PAPER' | 'LIVE', enabled: boolean): BookState => ({
   open_positions: 0,
 });
 
-function setup(paperOn: boolean, liveOn = false) {
+function setup(paperOn: boolean, liveOn = false, activeBook: 'PAPER' | 'LIVE' = 'PAPER') {
   const onRequestToggleBook = vi.fn();
   render(
     <TopBar
       status={null}
-      activeBook="PAPER"
+      activeBook={activeBook}
       paperBook={book('PAPER', paperOn)}
       liveBook={book('LIVE', liveOn)}
       liveAllowed
@@ -45,20 +45,26 @@ function setup(paperOn: boolean, liveOn = false) {
   return onRequestToggleBook;
 }
 
-describe('TopBar start/stop', () => {
-  it('stops PAPER when it is on', () => {
+describe('TopBar single start/stop switch', () => {
+  it('stops PAPER when PAPER is selected and on', () => {
     const toggle = setup(true);
-    fireEvent.click(screen.getByTestId('toggle-paper'));
+    expect(screen.queryByTestId('toggle-paper')).toBeNull();
+    expect(screen.getByTestId('toggle-book').textContent).toContain('Stop PAPER');
+    fireEvent.click(screen.getByTestId('toggle-book'));
     expect(toggle).toHaveBeenCalledWith('PAPER', false);
-    expect(screen.getByTestId('toggle-paper').textContent).toContain('Stop PAPER');
   });
 
-  it('starts PAPER when it is off, and LIVE through its own switch', () => {
+  it('starts PAPER when it is off', () => {
     const toggle = setup(false);
-    fireEvent.click(screen.getByTestId('toggle-paper'));
+    expect(screen.getByTestId('toggle-book').textContent).toContain('Start PAPER');
+    fireEvent.click(screen.getByTestId('toggle-book'));
     expect(toggle).toHaveBeenCalledWith('PAPER', true);
-    fireEvent.click(screen.getByTestId('toggle-live'));
+  });
+
+  it('drives LIVE when LIVE is selected', () => {
+    const toggle = setup(true, false, 'LIVE');
+    expect(screen.getByTestId('toggle-book').textContent).toContain('Start LIVE');
+    fireEvent.click(screen.getByTestId('toggle-book'));
     expect(toggle).toHaveBeenCalledWith('LIVE', true);
-    expect(screen.getByTestId('toggle-live').textContent).toContain('Start LIVE');
   });
 });

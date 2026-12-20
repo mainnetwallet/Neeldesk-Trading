@@ -94,7 +94,8 @@ test.describe('auth and modals', () => {
     await gotoMock(page, { scenario: 'ok' });
     await waitForDesk(page);
 
-    await page.getByTestId('toggle-live').click();
+    await page.getByTestId('switch-live').click();
+    await page.getByTestId('toggle-book').click();
     const modal = page.getByTestId('live-confirm-modal');
     await expect(modal).toBeVisible();
 
