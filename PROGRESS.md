@@ -8,9 +8,11 @@ Tracks completed work, current milestone, test verification results, open issues
 
 | Item | Value |
 |---|---|
-| **Current phase** | Milestone 3–4 complete; Milestone 5–6 complete; Milestone 7 (dashboard) in progress |
-| **Python tests** | 195 passing (`pytest tests/`) |
-| **Modules importing cleanly** | 52 / 52 |
+| **Current phase** | **All eight milestones complete.** Full system boots end to end. |
+| **Python tests** | **398 passing** (`pytest tests/`) |
+| **Frontend unit tests** | **75 passing** (`npx vitest run`) |
+| **Playwright E2E** | **26 passing**, including the 1920×1080 no-scroll density benchmark and the 390 px mobile layout |
+| **Modules importing cleanly** | 53 / 53 |
 | **Local platform** | Debian GNU/Linux 12 `aarch64`, Python 3.12.16 (`uv`), Node v24.24.0, PostgreSQL 15 client, Chromium 156 |
 | **Live trading** | **Never enabled.** `NEELDESK_ENV=demo`; `ALLOW_LIVE=false`; no real-money order has ever been placed. |
 
@@ -39,14 +41,14 @@ Tracks completed work, current milestone, test verification results, open issues
 | # | Milestone | Status |
 |---|---|---|
 | 0 | Architecture & design specs (`PLAN.md`, `AGENTS.md`, `DECISIONS.md`) | **Done** |
-| 1 | Skeleton, database, cross-platform CLI, setup scripts | **Done** (CLI + deploy files written; verified below) |
+| 1 | Skeleton, database, cross-platform CLI, setup scripts | **Done** — 12 subcommands, idempotent migrations, encrypted backup/restore, PS 5.1-compatible wrappers, systemd + Task Scheduler definitions |
 | 2 | Data, indicators, regime, scanner, host guard, routed WebSockets | **Done** — independently verified (590/591 checks, defect fixed) |
 | 3 | Setups, state machine, central validator, margin, protection, kill switch | **Done** |
 | 4 | PAPER and LIVE executors, mirror mode, reconciliation | **Done** |
 | 5 | Code-only shadow book and walk-forward backtester | **Done** |
 | 6 | 11 agents and the trade meeting | **Done** |
-| 7 | Dashboard and Telegram alerts | **In progress** |
-| 8 | Measurement, failure/safety tests, security, docs | **In progress** |
+| 7 | Dashboard and Telegram alerts | **Done** — all 8 pages, 9 Desk panels, live WS, auth + re-auth, LIVE gate modal, kill switch; 26 Playwright tests green |
+| 8 | Measurement, failure/safety tests, security, docs | **Done** — 398 Python + 75 Vitest + 26 Playwright tests, `README.md`, `RUNBOOK.md`, CI matrix |
 
 ---
 
@@ -126,20 +128,44 @@ succeeds; a missing voter gives FAILED. Every one of these is fail-closed.
 
 ---
 
+## End-to-end verification performed
+
+The whole system was booted in-process against SQLite and driven over the real HTTP
+contract (`/api/health`, login, `/api/status`, all 15 data endpoints, the LIVE gate,
+the kill switch). Observed:
+
+```
+PAPER on=True  equity=20  cash=20      ← a fresh install starts PAPER-only, funded
+LIVE  on=False equity=0   cash=0       ← and LIVE is off
+live gate failing checks: [allow_live, preflight, preflight_hash, reauth]
+LIVE enable refused: 409 live_gate     ← actionable checks, not a bare failure
+kill via API: 200 FLAT_VERIFIED
+all 15 endpoints: 200
+```
+
+A real `neeldesk start` was also run against the live Binance **demo** host, where it
+loaded **604 tradable symbols** from `exchangeInfo` before the sandbox's exchange
+egress became unavailable. That is the only reason a full live-feed soak was not
+completed here.
+
 ## Open issues / known gaps
 
-1. **Dashboard and its Playwright/Vitest suites** are still being finished. The
-   Desk-page no-scroll assertion at 1920×1080 and the 390 px mobile layout check
-   are not yet green, so Milestone 7 is **not** done.
+1. **No live-feed soak test.** The sandbox reaches the Binance demo host
+   intermittently. The runtime handles the failure correctly (PAPER keeps running,
+   LIVE is skipped, reconciliation failures are isolated per book), but a long
+   run against a real feed has not been observed. **This is the largest remaining
+   verification gap.**
 2. **PostgreSQL and Windows paths** are verified by CI configuration, not by
    execution on this machine (see the environment facts above).
 3. **`install-service`** cannot be exercised here (no systemd as PID 1, no Task
    Scheduler); it is written and validated structurally, and CI covers the
    Windows registration step on `windows-latest`.
-4. **No real Binance connectivity** has been tested end to end, because the
-   sandbox is offline for the exchange hosts. All exchange interaction is covered
-   by mocked transports plus the guard tests that prove what is reachable.
-5. **Backtest results are not yet produced from real history** (`data.binance.vision`
+4. **Order placement against a real exchange is unverified.** Every order path is
+   covered by the PAPER executor, mocked transports, and 104 guard tests proving
+   what is reachable — but no real order has been sent, by design. The placeholder
+   API key returns `-2014 API-key format invalid`, which the runtime handles by
+   skipping the LIVE book rather than crashing.
+5. **Backtest results are not produced from real history** (`data.binance.vision`
    is unreachable here). The walk-forward engine, bootstrap CIs and
    `PROXY_SLIPPAGE` labelling are implemented and unit-tested with synthetic
-   series; no backtest number in the UI is presented as real.
+   series. **No backtest number is shown in the UI as if it were real.**
