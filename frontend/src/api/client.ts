@@ -219,8 +219,8 @@ export const api = {
   marketStrip: (signal?: AbortSignal) =>
     apiRequest<MarketStripResponse>('/api/market/strip', { signal }),
 
-  chart: (symbol: string, timeframe = '15m', limit = 300, signal?: AbortSignal) =>
-    apiRequest<ChartResponse>(`/api/chart/${encodeURIComponent(symbol)}${buildQuery({ timeframe, limit })}`, {
+  chart: (symbol: string, timeframe = '15m', limit = 300, signal?: AbortSignal, before?: string) =>
+    apiRequest<ChartResponse>(`/api/chart/${encodeURIComponent(symbol)}${buildQuery({ timeframe, limit, before })}`, {
       signal,
     }),
 

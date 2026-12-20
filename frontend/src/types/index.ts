@@ -335,6 +335,8 @@ export interface ChartResponse {
   plan: ChartPlanView | null;
   headline: ChartHeadline | null;
   quality: DataQuality;
+  /** Only on "older candles" pages: false once the exchange has no earlier history. */
+  has_more?: boolean;
 }
 
 export interface DepthLevel {

@@ -712,14 +712,29 @@ def create_app(
         return serialize(await _maybe_await(provider()))
 
     @app.get("/api/chart/{symbol}")
-    async def chart(symbol: str, timeframe: str = "15m", limit: int = 300) -> dict[str, Any]:
+    async def chart(
+        symbol: str, timeframe: str = "15m", limit: int = 300, before: str | None = None
+    ) -> dict[str, Any]:
         provider = service("chart_provider")
         if provider is None:
             raise HTTPException(
                 status_code=503,
                 detail={"error": "service_unavailable", "message": "Market data is not available yet"},
             )
-        payload = await _maybe_await(provider(symbol.upper(), timeframe, limit))
+        if before is None:
+            payload = await _maybe_await(provider(symbol.upper(), timeframe, limit))
+        else:
+            # Older history for scroll-back: candles strictly before this ISO-8601 timestamp.
+            try:
+                before_dt = datetime.fromisoformat(before.replace("Z", "+00:00"))
+            except ValueError:
+                raise HTTPException(
+                    status_code=400,
+                    detail={"error": "bad_request", "message": "before must be an ISO-8601 timestamp"},
+                ) from None
+            if before_dt.tzinfo is None:
+                before_dt = before_dt.replace(tzinfo=UTC)
+            payload = await _maybe_await(provider(symbol.upper(), timeframe, limit, before_dt))
         if payload is None:
             raise HTTPException(
                 status_code=404,

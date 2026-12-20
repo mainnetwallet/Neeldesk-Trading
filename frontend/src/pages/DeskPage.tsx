@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, errorMessage } from '../api/client';
 import { useLiveChannel } from '../api/useLiveChannel';
 import type {
@@ -148,13 +148,55 @@ export function DeskPage({ activeBook, socketStatus }: DeskPageProps) {
   const loadChart = useCallback(async (sym: string, tf: string, signal?: AbortSignal) => {
     setChart((prev) => ({ state: 'loading', data: prev.data, error: null }));
     try {
-      const data = await api.chart(sym, tf, 300, signal);
+      const data = await api.chart(sym, tf, 500, signal);
       setChart(() => resourceLiteral(data.candles.length === 0 ? 'empty' : 'ready', data));
       setLiveRegime(data.regime);
     } catch (e) {
       if (!signal?.aborted) setChart(() => resourceLiteral('error', null, errorMessage(e)));
     }
   }, []);
+
+  // Scroll-back: fetch the page of candles before the oldest one on screen and prepend it.
+  const olderState = useRef({ loading: false, done: false, retryAt: 0 });
+  const chartRef = useRef(chart);
+  chartRef.current = chart;
+  useEffect(() => {
+    olderState.current = { loading: false, done: false, retryAt: 0 };
+  }, [symbol, timeframe]);
+
+  const loadOlderCandles = useCallback(async () => {
+    const st = olderState.current;
+    const current = chartRef.current.data;
+    if (st.loading || st.done || !current || current.candles.length === 0) return;
+    if (Date.now() < st.retryAt) return;
+    st.loading = true;
+    const reqSymbol = symbol;
+    const reqTf = timeframe;
+    try {
+      const oldest = new Date(current.candles[0].time).toISOString();
+      const page = await api.chart(reqSymbol, reqTf, 500, undefined, oldest);
+      // Ignore the answer if the symbol/timeframe changed while it was in flight.
+      if (olderState.current !== st) return;
+      const firstMs = Date.parse(current.candles[0].time);
+      setChart((prev) => {
+        if (!prev.data || prev.data.symbol !== reqSymbol || prev.data.timeframe !== reqTf) return prev;
+        const have = Date.parse(prev.data.candles[0].time);
+        const older = page.candles.filter((c) => Date.parse(c.time) < have);
+        if (older.length === 0) return prev;
+        return { ...prev, data: { ...prev.data, candles: [...older, ...prev.data.candles] } };
+      });
+      const gotNew = page.candles.some((c) => Date.parse(c.time) < firstMs);
+      if (page.has_more === false || (!gotNew && page.has_more === undefined)) {
+        st.done = true; // exchange has nothing earlier
+      } else if (!gotNew) {
+        st.retryAt = Date.now() + 5000; // transient failure: back off instead of hammering
+      }
+    } catch {
+      st.retryAt = Date.now() + 5000;
+    } finally {
+      st.loading = false;
+    }
+  }, [symbol, timeframe]);
 
   const loadDepth = useCallback(async (sym: string, signal?: AbortSignal) => {
     try {
@@ -352,6 +394,7 @@ export function DeskPage({ activeBook, socketStatus }: DeskPageProps) {
         headline={headline}
         liveRegime={liveRegime}
         onTimeframeChange={setTimeframe}
+        onLoadOlder={loadOlderCandles}
       />
 
       <DepthLadder

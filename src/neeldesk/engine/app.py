@@ -1536,7 +1536,59 @@ class EngineRuntime:
             )
         return {"as_of": datetime.now(tz=UTC).isoformat(), "items": items}
 
-    async def chart_payload(self, symbol: str, timeframe: str, limit: int) -> dict[str, Any] | None:
+    async def _older_chart_payload(
+        self, symbol: str, timeframe: str, limit: int, before: datetime
+    ) -> dict[str, Any]:
+        """Candles strictly older than ``before`` (REST), for scrolling the chart back in time."""
+        page = max(1, min(limit, 1500))
+        rows: list[Any] = []
+        if self.rest is not None:
+            end_ms = int(before.timestamp() * 1000) - 1
+            try:
+                rows = await asyncio.wait_for(
+                    self.rest.get_klines(symbol, timeframe, limit=page, end_time=end_ms),
+                    timeout=20.0,
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning(
+                    "Older candle load failed for %s %s: %s: %s",
+                    symbol, timeframe, type(exc).__name__, str(exc) or "no detail (usually a connect timeout)",
+                )
+                rows = []
+        return {
+            "symbol": symbol,
+            "timeframe": timeframe,
+            "regime": None,
+            "candles": [
+                {
+                    "time": r.open_time.isoformat(),
+                    "open": format(r.open, "f"),
+                    "high": format(r.high, "f"),
+                    "low": format(r.low, "f"),
+                    "close": format(r.close, "f"),
+                    "volume": format(r.volume, "f"),
+                }
+                for r in rows
+            ],
+            "overlays": {"ema20": [], "ema50": [], "vwap": [], "bollinger": {}},
+            "markers": [],
+            "plan": None,
+            "headline": None,
+            "has_more": len(rows) >= page,
+            "quality": {
+                "as_of": datetime.now(tz=UTC).isoformat(),
+                "age_seconds": 0.0,
+                "stale": False,
+            },
+        }
+
+    async def chart_payload(
+        self, symbol: str, timeframe: str, limit: int, before: datetime | None = None
+    ) -> dict[str, Any] | None:
+        if before is not None:
+            return await self._older_chart_payload(symbol, timeframe, limit, before)
         bars = self._bars_for(symbol, timeframe)
         # Only 15m is streamed over the WebSocket; every other timeframe (and any empty
         # history) is filled over REST on demand and refreshed at most every 20 seconds.

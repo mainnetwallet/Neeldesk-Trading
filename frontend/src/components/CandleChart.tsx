@@ -65,6 +65,8 @@ export interface CandleChartProps {
   /** Live regime override pushed by the `chart:` channel. */
   liveRegime?: Regime | null;
   onTimeframeChange: (timeframe: string) => void;
+  /** Called when the user scrolls near the oldest loaded candle; should prepend older history. */
+  onLoadOlder?: () => void;
   heightClass?: string;
 }
 
@@ -82,6 +84,7 @@ export function CandleChart({
   headline,
   liveRegime,
   onTimeframeChange,
+  onLoadOlder,
   heightClass = 'h-full',
 }: CandleChartProps) {
   // The chart host is a callback ref held in state: the Panel only renders children once
@@ -95,6 +98,11 @@ export function CandleChart({
   const vwapRef = useRef<ISeriesApi<'Line'> | null>(null);
   const markersRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null);
   const priceLinesRef = useRef<IPriceLine[]>([]);
+  // Scroll-back bookkeeping: the callback lives in a ref so the chart is created only once.
+  const onLoadOlderRef = useRef(onLoadOlder);
+  onLoadOlderRef.current = onLoadOlder;
+  const viewKeyRef = useRef<string | null>(null);
+  const firstTimeRef = useRef<number | null>(null);
 
   // Create the chart once the host exists; every data change updates series in place.
   useEffect(() => {
@@ -150,7 +158,16 @@ export function CandleChart({
     chartRef.current = chart;
     candleRef.current = candles;
 
+    // Near the left edge → ask for older candles.
+    const onRange = (range: { from: number; to: number } | null) => {
+      if (range && range.from < 15) onLoadOlderRef.current?.();
+    };
+    chart.timeScale().subscribeVisibleLogicalRangeChange(onRange);
+
     return () => {
+      chart.timeScale().unsubscribeVisibleLogicalRangeChange(onRange);
+      viewKeyRef.current = null;
+      firstTimeRef.current = null;
       priceLinesRef.current = [];
       markersRef.current = null;
       chartRef.current = null;
@@ -168,15 +185,23 @@ export function CandleChart({
     const candles = candleRef.current;
     if (!chart || !candles || !data) return;
 
-    candles.setData(
-      data.candles.map((c) => ({
-        time: toChartTime(c.time),
-        open: Number(c.open),
-        high: Number(c.high),
-        low: Number(c.low),
-        close: Number(c.close),
-      })),
-    );
+    const timeScale = chart.timeScale();
+    const viewKey = `${data.symbol}:${data.timeframe}`;
+    const isNewView = viewKeyRef.current !== viewKey;
+    const prevRange = isNewView ? null : timeScale.getVisibleLogicalRange();
+    const points = data.candles.map((c) => ({
+      time: toChartTime(c.time),
+      open: Number(c.open),
+      high: Number(c.high),
+      low: Number(c.low),
+      close: Number(c.close),
+    }));
+    // How many candles were prepended (older history loaded) since the last push.
+    const prevFirst = firstTimeRef.current;
+    const prepended = isNewView || prevFirst === null ? 0 : points.filter((p) => p.time < prevFirst).length;
+    candles.setData(points);
+    viewKeyRef.current = viewKey;
+    firstTimeRef.current = points.length ? points[0].time : null;
 
     const line = (series: ISeriesApi<'Line'> | null, points: { time: string; value: string }[] | undefined) => {
       if (!series) return;
@@ -275,7 +300,13 @@ export function CandleChart({
       );
     }
 
-    chart.timeScale().fitContent();
+    if (isNewView) {
+      // Fit only when the symbol/timeframe changes — not on every live frame or history page.
+      timeScale.fitContent();
+    } else if (prevRange && prepended > 0) {
+      // Older candles went in on the left: shift the window so the view doesn't jump.
+      timeScale.setVisibleLogicalRange({ from: prevRange.from + prepended, to: prevRange.to + prepended });
+    }
   }, [data, container]);
 
   const regime = liveRegime ?? data?.regime ?? null;
