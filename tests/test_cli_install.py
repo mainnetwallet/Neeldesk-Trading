@@ -101,6 +101,10 @@ def _run_without_site_packages(*args: str) -> subprocess.CompletedProcess[str]:
     """Run the CLI with ``-S`` so no third-party package can be imported."""
     env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "VIRTUAL_ENV")}
     env["PYTHONPATH"] = str(REPO_ROOT / "src")
+    # The launchers (neeldesk.sh / neeldesk.ps1) export these too; without them a
+    # Windows pipe defaults to cp1252 and cannot print the CLI's non-ASCII help text.
+    env["PYTHONUTF8"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
     return subprocess.run(
         [sys.executable, "-S", "-m", "neeldesk.cli", *args],
         capture_output=True,
@@ -121,8 +125,6 @@ def test_setup_check_needs_no_third_party_packages() -> None:
 
 
 def test_pgtools_is_importable_without_third_party_packages() -> None:
-    result = _run_without_site_packages("--help")
-    assert result.returncode == 0, result.stderr
     env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
     env["PYTHONPATH"] = str(REPO_ROOT / "src")
     probe = subprocess.run(

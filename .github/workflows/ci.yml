@@ -402,6 +402,10 @@ jobs:
             pip install sqlalchemy asyncpg psycopg[binary] aiosqlite pytest pytest-asyncio
           fi
 
+      - name: Install test helpers
+        shell: bash
+        run: pip install pyyaml pytest-timeout
+
       - name: Install psql client for the diagnostics step
         shell: bash
         run: |
