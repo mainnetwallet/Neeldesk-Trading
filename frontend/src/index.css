@@ -1,0 +1,592 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ==================================================================
+   NEELDESK design tokens
+   Dark-first, compact, information-dense. Every colour below is the
+   single source of truth; Tailwind maps them via var(--nd-*).
+   ================================================================== */
+
+:root,
+[data-theme='dark'] {
+  --nd-bg: #0a0c10;
+  --nd-panel: #10141b;
+  --nd-panel-raised: #161b24;
+  --nd-border: #1f2630;
+  --nd-border-soft: #171d26;
+  --nd-text: #e6edf3;
+  --nd-text-secondary: #8b949e;
+  --nd-text-muted: #5c6672;
+  --nd-accent: #3b82f6;
+  --nd-accent-soft: #1d3557;
+  --nd-long: #26a69a;
+  --nd-short: #ef5350;
+  --nd-warning: #f59e0b;
+  --nd-paper: #8b5cf6;
+  --nd-live: #ef4444;
+  --nd-hover: #1b222c;
+  --nd-selected: #1e2836;
+  --nd-grid: #131820;
+  color-scheme: dark;
+}
+
+[data-theme='light'] {
+  --nd-bg: #f4f6f9;
+  --nd-panel: #ffffff;
+  --nd-panel-raised: #f8fafc;
+  --nd-border: #d7dde5;
+  --nd-border-soft: #e6ebf1;
+  --nd-text: #0f1720;
+  --nd-text-secondary: #5a6572;
+  --nd-text-muted: #8b95a1;
+  --nd-accent: #2563eb;
+  --nd-accent-soft: #dbeafe;
+  --nd-long: #0f8f84;
+  --nd-short: #d63b38;
+  --nd-warning: #b45309;
+  --nd-paper: #7c3aed;
+  --nd-live: #dc2626;
+  --nd-hover: #eef2f7;
+  --nd-selected: #e2e8f0;
+  --nd-grid: #e9edf3;
+  color-scheme: light;
+}
+
+@layer base {
+  *,
+  *::before,
+  *::after {
+    border-color: var(--nd-border);
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  /* The Desk must never scroll the page at 1920x1080: the shell owns the viewport. */
+  html,
+  body {
+    margin: 0;
+    padding: 0;
+    background: var(--nd-bg);
+    color: var(--nd-text);
+    font-family: ui-sans-serif, system-ui, 'Segoe UI', Roboto, sans-serif;
+    font-size: 12px;
+    line-height: 1.35;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  body {
+    overflow: hidden;
+  }
+
+  /* Pages other than Desk scroll inside their own region, never the page body. */
+  #root {
+    overflow: hidden;
+  }
+
+  /* Numbers everywhere: monospace, tabular. */
+  .num,
+  .tnum {
+    font-family: ui-monospace, 'Cascadia Mono', 'SF Mono', Menlo, Consolas, monospace;
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: 'tnum' 1, 'zero' 0;
+    letter-spacing: -0.01em;
+  }
+
+  /* Small uppercase label: 10-11px, tracked out. Text never goes below 11px. */
+  .label {
+    font-family: ui-sans-serif, system-ui, 'Segoe UI', Roboto, sans-serif;
+    font-size: 10.5px;
+    line-height: 13px;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--nd-text-muted);
+    white-space: nowrap;
+  }
+
+  .label-b {
+    font-family: ui-monospace, 'Cascadia Mono', 'SF Mono', Menlo, Consolas, monospace;
+    font-size: 10.5px;
+    line-height: 13px;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--nd-text-muted);
+    white-space: nowrap;
+  }
+
+  button {
+    font: inherit;
+    color: inherit;
+  }
+
+  /* Focus: visible, geometric, never an outline-less trap. */
+  :focus-visible {
+    outline: 1px solid var(--nd-accent);
+    outline-offset: 1px;
+    border-radius: 2px;
+  }
+
+  ::selection {
+    background: var(--nd-accent-soft);
+    color: var(--nd-text);
+  }
+
+  /* Compact scrollbars inside panels. */
+  ::-webkit-scrollbar {
+    width: 7px;
+    height: 7px;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: var(--nd-border);
+    border-radius: 4px;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: var(--nd-text-muted);
+  }
+
+  input,
+  select,
+  textarea {
+    font-family: ui-monospace, 'Cascadia Mono', 'SF Mono', Menlo, Consolas, monospace;
+    font-variant-numeric: tabular-nums;
+    background: var(--nd-bg);
+    color: var(--nd-text);
+    border: 1px solid var(--nd-border);
+    border-radius: 2px;
+    font-size: 12px;
+    padding: 3px 6px;
+  }
+
+  input:focus,
+  select:focus,
+  textarea:focus {
+    outline: 1px solid var(--nd-accent);
+    outline-offset: 0;
+    border-color: var(--nd-accent);
+  }
+
+  table {
+    border-collapse: collapse;
+    width: 100%;
+  }
+
+  th {
+    text-align: left;
+    font-weight: 500;
+  }
+}
+
+@layer components {
+  /* Panel chrome: 1px border, no radius stacking, minimal padding. */
+  .panel {
+    background: var(--nd-panel);
+    border: 1px solid var(--nd-border);
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    min-width: 0;
+    overflow: hidden;
+  }
+
+  .panel-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 4px 7px;
+    border-bottom: 1px solid var(--nd-border);
+    background: var(--nd-panel-raised);
+    flex: 0 0 auto;
+    min-height: 24px;
+  }
+
+  .panel-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: hidden;
+    position: relative;
+  }
+
+  .panel-scroll {
+    overflow-y: auto;
+    overflow-x: hidden;
+    min-height: 0;
+  }
+
+  /* A stale panel is greyed and desaturated; it never looks live. */
+  .panel-stale {
+    filter: grayscale(0.85) opacity(0.62);
+  }
+
+  .divider-x {
+    border-top: 1px solid var(--nd-border);
+  }
+
+  .divider-y {
+    border-left: 1px solid var(--nd-border);
+  }
+
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    border: 1px solid var(--nd-border);
+    background: var(--nd-panel-raised);
+    color: var(--nd-text);
+    padding: 2px 7px;
+    font-size: 11px;
+    line-height: 15px;
+    border-radius: 2px;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background-color 90ms linear, border-color 90ms linear;
+  }
+
+  .btn:hover:not(:disabled) {
+    background: var(--nd-hover);
+    border-color: var(--nd-text-muted);
+  }
+
+  .btn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  .btn-danger {
+    border-color: var(--nd-live);
+    background: color-mix(in srgb, var(--nd-live) 12%, var(--nd-panel-raised));
+    color: var(--nd-live);
+    font-weight: 600;
+  }
+
+  .btn-danger:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--nd-live) 22%, var(--nd-panel-raised));
+    border-color: var(--nd-live);
+  }
+
+  .btn-ok {
+    border-color: var(--nd-accent);
+    background: color-mix(in srgb, var(--nd-accent) 14%, var(--nd-panel-raised));
+    color: var(--nd-accent);
+  }
+
+  /* Tag: 10.5px uppercase, 1px border, tabular. */
+  .tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    font-family: ui-monospace, 'Cascadia Mono', 'SF Mono', Menlo, Consolas, monospace;
+    font-size: 10.5px;
+    line-height: 13px;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    padding: 0 4px;
+    border: 1px solid currentColor;
+    border-radius: 2px;
+    white-space: nowrap;
+  }
+
+  .tag-paper {
+    color: var(--nd-paper);
+    background: color-mix(in srgb, var(--nd-paper) 14%, transparent);
+  }
+
+  .tag-live {
+    color: var(--nd-live);
+    background: color-mix(in srgb, var(--nd-live) 16%, transparent);
+    font-weight: 700;
+  }
+
+  .tag-long {
+    color: var(--nd-long);
+    background: color-mix(in srgb, var(--nd-long) 13%, transparent);
+  }
+
+  .tag-short {
+    color: var(--nd-short);
+    background: color-mix(in srgb, var(--nd-short) 13%, transparent);
+  }
+
+  .tag-warn {
+    color: var(--nd-warning);
+    background: color-mix(in srgb, var(--nd-warning) 13%, transparent);
+  }
+
+  .tag-neutral {
+    color: var(--nd-text-secondary);
+    background: transparent;
+  }
+
+  /* Data table: dense rows, hairline separators, tabular numerals. */
+  .dtable {
+    width: 100%;
+    font-size: 11px;
+    line-height: 15px;
+  }
+
+  .dtable thead th {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    background: var(--nd-panel);
+    border-bottom: 1px solid var(--nd-border);
+    padding: 2px 6px;
+    font-family: ui-monospace, 'Cascadia Mono', 'SF Mono', Menlo, Consolas, monospace;
+    font-size: 10.5px;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--nd-text-muted);
+    font-weight: 500;
+    white-space: nowrap;
+  }
+
+  .dtable tbody td {
+    padding: 1px 6px;
+    border-bottom: 1px solid var(--nd-border-soft);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .dtable tbody tr:hover {
+    background: var(--nd-hover);
+  }
+
+  .row-selected {
+    background: var(--nd-selected) !important;
+  }
+
+  /* Inline exposure / depth bar. */
+  .bar-track {
+    position: relative;
+    height: 6px;
+    background: var(--nd-grid);
+    overflow: hidden;
+    border-radius: 1px;
+  }
+
+  .bar-fill {
+    position: absolute;
+    inset: 0 auto 0 0;
+    height: 100%;
+  }
+
+  /* LIVE banner: persistent, unmissable, above everything. */
+  .live-banner {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    background: var(--nd-live);
+    color: #fff;
+    padding: 3px 10px;
+    font-family: ui-monospace, 'Cascadia Mono', 'SF Mono', Menlo, Consolas, monospace;
+    font-size: 11px;
+    line-height: 15px;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    flex: 0 0 auto;
+    border-bottom: 1px solid #000;
+  }
+
+  /* Modal */
+  .modal-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 60;
+    background: rgba(2, 4, 7, 0.78);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+  }
+
+  .modal {
+    background: var(--nd-panel);
+    border: 1px solid var(--nd-border);
+    max-width: min(680px, 96vw);
+    max-height: 92vh;
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55);
+  }
+
+  .modal-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 10px;
+    border-bottom: 1px solid var(--nd-border);
+    background: var(--nd-panel-raised);
+  }
+
+  .modal-body {
+    padding: 10px;
+    overflow-y: auto;
+    min-height: 0;
+  }
+
+  .modal-foot {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 6px;
+    padding: 8px 10px;
+    border-top: 1px solid var(--nd-border);
+    background: var(--nd-panel-raised);
+  }
+
+  /* Sparkline / mini charts drawn as SVG */
+  .spark {
+    display: block;
+    overflow: visible;
+    width: 100%;
+    height: 100%;
+  }
+
+  /* State surfaces */
+  .state-block {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 10px;
+    color: var(--nd-text-muted);
+    font-family: ui-monospace, 'Cascadia Mono', 'SF Mono', Menlo, Consolas, monospace;
+    font-size: 11px;
+    text-align: center;
+    min-height: 40px;
+    height: 100%;
+  }
+
+  .state-error {
+    color: var(--nd-short);
+  }
+
+  /* Skeleton for loading states: a static hatch, no shimmer animation. */
+  .skeleton {
+    background-image: repeating-linear-gradient(
+      135deg,
+      var(--nd-border-soft) 0 6px,
+      var(--nd-panel-raised) 6px 12px
+    );
+    color: transparent;
+  }
+
+  /* Panel grid used by the Desk. Explicit rows keep the 1080p budget exact. */
+  .desk-grid {
+    display: grid;
+    gap: 1px;
+    min-height: 0;
+    min-width: 0;
+    height: 100%;
+    /* Columns: chart+depth+tape | matrix+exec+positions | session PnL. */
+    grid-template-columns: minmax(0, 1.05fr) minmax(0, 1.15fr) minmax(0, 0.92fr);
+    grid-template-rows: auto minmax(0, 1.28fr) minmax(0, 0.86fr) minmax(0, 0.82fr);
+    grid-template-areas:
+      'strip strip strip'
+      'chart chart matrix'
+      'depth exec positions'
+      'tape exec positions'
+      'session session positions';
+  }
+
+  .desk-strip {
+    grid-area: strip;
+  }
+  .desk-chart {
+    grid-area: chart;
+  }
+  .desk-depth {
+    grid-area: depth;
+  }
+  .desk-tape {
+    grid-area: tape;
+  }
+  .desk-matrix {
+    grid-area: matrix;
+  }
+  .desk-exec {
+    grid-area: exec;
+  }
+  .desk-positions {
+    grid-area: positions;
+  }
+  .desk-session {
+    grid-area: session;
+  }
+
+  /* ≤1280: keep everything but tighten the middle column. */
+  @media (max-width: 1440px) {
+    .desk-grid {
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr) minmax(0, 0.95fr);
+    }
+  }
+
+  /* ≤480px: a REORDERED single column (chart → positions → session → feeds). */
+  @media (max-width: 480px) {
+    html,
+    body {
+      overflow: auto;
+    }
+
+    #root {
+      overflow: visible;
+      height: auto;
+    }
+
+    .desk-grid {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      height: auto;
+    }
+
+    .desk-strip {
+      order: 0;
+      min-height: 64px;
+    }
+    .desk-chart {
+      order: 1;
+      min-height: 300px;
+    }
+    .desk-positions {
+      order: 2;
+      min-height: 260px;
+    }
+    .desk-session {
+      order: 3;
+      min-height: 220px;
+    }
+    .desk-matrix {
+      order: 4;
+      min-height: 240px;
+    }
+    .desk-exec {
+      order: 5;
+      min-height: 220px;
+    }
+    .desk-depth {
+      order: 6;
+      min-height: 240px;
+    }
+    .desk-tape {
+      order: 7;
+      min-height: 200px;
+    }
+
+    .panel {
+      overflow: visible;
+    }
+  }
+}

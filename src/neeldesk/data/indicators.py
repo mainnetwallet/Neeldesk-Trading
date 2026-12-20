@@ -46,12 +46,15 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal, localcontext
-from typing import Any
+from typing import Any, Literal
 
 from neeldesk.money import HUNDRED, ONE, PRECISION, ZERO, safe_div, to_decimal
 
 __all__ = [
     "Bar",
+    "DEFAULT_SWING_LOOKBACK",
+    "DEFAULT_TRAILING_WINDOW",
+    "MIN_BARS_FOR_BUNDLE",
     "MarketStructure",
     "adx",
     "atr",
@@ -81,6 +84,10 @@ MIN_BARS_FOR_BUNDLE = 30
 #: Window used for the trailing ATR%/BB-width distributions and the volume
 #: profile lookback in the bundle.
 DEFAULT_TRAILING_WINDOW = 200
+
+#: Bars on each side of a bar that must be smaller/larger for it to count as a
+#: fractal swing in :func:`swing_points` and :func:`market_structure`.
+DEFAULT_SWING_LOOKBACK = 5
 
 
 # --------------------------------------------------------------------------
@@ -276,15 +283,19 @@ def wilder_rma(values: Sequence[Decimal], period: int) -> list[Decimal | None]:
 def ema_slope(
     values: Sequence[Decimal], period: int, lookback: int = 10
 ) -> list[Decimal | None]:
-    """Signed slope of an EMA in **percent of price per bar**.
+    """Signed, level-normalised slope of an EMA.
 
-    ``slope[i] = 100 * (EMA[i] - EMA[i - lookback]) / (lookback * |EMA[i - lookback]|)``
+    ``slope[i] = (EMA[i] - EMA[i - lookback]) / EMA[i - lookback]``
 
-    Dividing by ``lookback`` turns the difference into a per-bar rate, and
-    dividing by the level makes the number comparable across symbols (BTC at
-    100k and DOGE at 0.1 both read as "percent per bar").  ``None`` until the
-    EMA has ``lookback`` prior values; ``None`` as well when the reference EMA is
-    zero (degenerate, non-positive prices).
+    The result is a **dimensionless fraction** of the EMA ``lookback`` bars ago
+    (multiply by ``100`` for percent).  Dividing by the level makes the number
+    comparable across symbols: BTC at 100k and DOGE at 0.1 both read as the same
+    relative move.  Only the *sign* and rough magnitude are meaningful, which is
+    how :mod:`neeldesk.data.regime` consumes it (a rising 50-EMA with ADX above
+    the trend threshold is ``TREND_UP``).
+
+    ``None`` until the EMA has ``lookback`` prior values; ``None`` as well when
+    the reference EMA is zero (degenerate, non-positive prices).
     """
     series = [to_decimal(v) for v in values]
     n = len(series)
@@ -299,7 +310,7 @@ def ema_slope(
             before = smoothed[i - lookback] if i - lookback >= 0 else None
             if now is None or before is None or before == ZERO:
                 continue
-            out[i] = (HUNDRED * (now - before)) / (Decimal(lookback) * abs(before))
+            out[i] = (now - before) / abs(before)
     return out
 
 
@@ -444,7 +455,7 @@ def atr(bars: Sequence[Bar], period: int = 14) -> list[Decimal | None]:
 
 
 def bollinger(
-    bars: Sequence[Bar], period: int = 20, mult: Decimal | float = Decimal("2.0")
+    bars: Sequence[Bar], period: int = 20, mult: Decimal | float = 2.0
 ) -> tuple[
     list[Decimal | None],
     list[Decimal | None],
@@ -459,9 +470,10 @@ def bollinger(
       sample ``n-1`` deviation would widen every band slightly and is not what
       the indicator means)
     * ``upper = middle + mult * sigma``, ``lower = middle - mult * sigma``
-    * ``width = 100 * (upper - lower) / middle`` — **percent of price**, so it
-      is comparable across symbols and is the input to
-      :func:`bollinger_width_percentile`
+    * ``width = (upper - lower) / middle`` — the band width as a **fraction of
+      price** (multiply by 100 for percent).  Being a ratio it is comparable
+      across symbols (BTC at 100k and DOGE at 0.1) and is the input to
+      :func:`bollinger_width_percentile`, which is how SQUEEZE is detected.
 
     ``middle`` needs ``period`` bars; ``upper``/``lower``/``width`` need at
     least two bars inside the window (a single bar has zero variance, so the
@@ -494,7 +506,7 @@ def bollinger(
             middle[i] = mid
             upper[i] = up
             lower[i] = low
-            width[i] = (HUNDRED * (up - low)) / mid if mid > ZERO else None
+            width[i] = (up - low) / mid if mid > ZERO else None
     return upper, middle, lower, width
 
 
@@ -523,7 +535,7 @@ def percentile_rank(values: Sequence[Decimal | float], value: Decimal | float) -
 
 
 def bollinger_width_percentile(
-    bars: Sequence[Bar], period: int = 20, lookback: int = 100, mult: Decimal | float = Decimal("2.0")
+    bars: Sequence[Bar], period: int = 20, lookback: int = 100, mult: Decimal | float = 2.0
 ) -> list[float | None]:
     """Percentile rank of the current Bollinger width inside its own history.
 
@@ -749,11 +761,16 @@ def volume_profile(
       more volume (the standard Market Profile construction).
 
     Returns ``{"poc", "value_area_high", "value_area_low", "histogram",
-    "bin_width", "low", "high", "total_volume", "bars_used"}`` with Decimal
-    prices and a list of ``{"price_low", "price_high", "volume", "share"}``
-    entries.  Degenerate input (no bars, one price, zero volume) returns a
-    well-formed dictionary with ``poc = None`` and an empty histogram rather
-    than raising.
+    "bin_width", "low", "high", "total_volume", "bars_used", "share"}``.
+
+    ``histogram`` is a list of ``(bucket_price, volume)`` tuples in ascending
+    price order, where ``bucket_price`` is the **centre** of the bucket
+    (``low + (k + 0.5) * bin_width``) and ``volume`` is the Decimal volume
+    assigned to it.  ``share`` is the aligned list of volume fractions
+    (dimensionless floats) so a caller can drop it straight into a prompt.
+
+    Degenerate input (no bars, one price, zero volume) returns a well-formed
+    dictionary with ``poc = None`` and an empty histogram rather than raising.
     """
     clean = _clean(bars)
     used = clean[-lookback:] if lookback and lookback > 0 else clean
@@ -762,6 +779,7 @@ def volume_profile(
         "value_area_high": None,
         "value_area_low": None,
         "histogram": [],
+        "share": [],
         "bin_width": ZERO,
         "low": None,
         "high": None,
@@ -782,14 +800,8 @@ def volume_profile(
         result["poc"] = low
         result["value_area_low"] = low
         result["value_area_high"] = high
-        result["histogram"] = [
-            {
-                "price_low": low,
-                "price_high": high,
-                "volume": total_volume,
-                "share": 1.0 if total_volume > ZERO else 0.0,
-            }
-        ]
+        result["histogram"] = [(low, total_volume)]
+        result["share"] = [1.0 if total_volume > ZERO else 0.0]
         return result
     span = high - low
     width = span / Decimal(bins)
@@ -802,20 +814,14 @@ def volume_profile(
         index = int(ratio * bins)
         index = max(0, min(bins - 1, index))
         volumes[index] += bar.volume
-    histogram: list[dict[str, Any]] = []
+    histogram: list[tuple[Decimal, Decimal]] = []
+    shares: list[float] = []
     for k in range(bins):
-        bin_low = low + width * Decimal(k)
-        bin_high = low + width * Decimal(k + 1)
         volume = volumes[k]
-        histogram.append(
-            {
-                "price_low": bin_low,
-                "price_high": bin_high,
-                "volume": volume,
-                "share": float(volume / total_volume) if total_volume > ZERO else 0.0,
-            }
-        )
+        histogram.append((low + width * (Decimal(k) + Decimal("0.5")), volume))
+        shares.append(float(volume / total_volume) if total_volume > ZERO else 0.0)
     result["histogram"] = histogram
+    result["share"] = shares
     poc_index = max(range(bins), key=lambda k: (volumes[k], -k))
     result["poc"] = low + width * (Decimal(poc_index) + Decimal("0.5"))
     if total_volume <= ZERO:
@@ -843,7 +849,7 @@ def volume_profile(
 
 
 def swing_points(
-    bars: Sequence[Bar], lookback: int = 5, *, include_unclosed: bool = False
+    bars: Sequence[Bar], lookback: int = DEFAULT_SWING_LOOKBACK
 ) -> tuple[list[tuple[int, datetime, Decimal]], list[tuple[int, datetime, Decimal]]]:
     """Fractal swing highs and lows.
 
@@ -856,10 +862,10 @@ def swing_points(
 
     A swing can only be confirmed once ``lookback`` bars exist to its right, so
     the newest ``lookback`` bars never produce swings.  When the final bar is
-    unclosed (``closed = False``) and ``include_unclosed`` is ``False``, the
-    confirmation window is extended by one bar — a "swing" printed by the
-    still-forming candle can still be erased by the next tick, so it is not
-    reported.
+    still forming (``closed = False``) the confirmation window is extended by one
+    bar — a "swing" printed by the live candle can still be erased by the next
+    tick, so it is not reported.  (Callers that genuinely want the live bar to
+    count can drop it from the sequence before calling.)
 
     Returns ``(highs, lows)`` as lists of ``(index, time, price)`` in ascending
     index order.
@@ -871,7 +877,7 @@ def swing_points(
     if lookback <= 0 or n < 2 * lookback + 1:
         return highs, lows
     confirm = lookback
-    if not include_unclosed and clean and not clean[-1].closed:
+    if clean and not clean[-1].closed:
         confirm = lookback + 1
     for i in range(lookback, n - confirm):
         bar = clean[i]
@@ -894,21 +900,34 @@ def swing_points(
 class MarketStructure:
     """Swing-based market structure summary.
 
-    ``trend`` is one of ``"UP"``, ``"DOWN"`` or ``"RANGE"``.  The four
-    ``higher_*``/``lower_*`` flags describe the last two swings of each kind, and
-    ``break_of_structure`` is ``True`` when the most recent close broke the last
-    confirmed swing in the direction of the trend (a *continuation* break) or
-    against it (a *reversal* break).
+    ``trend`` is ``"UP"``, ``"DOWN"`` or ``"RANGE"``.  The four
+    ``higher_*``/``lower_*`` flags describe the last two confirmed swings of each
+    kind.
+
+    ``break_of_structure`` is ``"BULLISH"``, ``"BEARISH"`` or ``"NONE"``:
+
+    * ``"BULLISH"`` — the latest close is **strictly above** the last confirmed
+      swing high.
+    * ``"BEARISH"`` — the latest close is **strictly below** the last confirmed
+      swing low.
+    * ``"NONE"`` — price is still inside the last confirmed swing range, or no
+      swing has been confirmed yet.
+
+    The break is a fact about price versus the last confirmed swing; it is
+    deliberately *not* gated on ``trend``.  A close above the last swing high is
+    reported even when the prevailing trend is still ``"DOWN"``, because that is
+    exactly the reversal an analyst must see.  ``trend`` and the flags are left
+    untouched by the break (one close does not confirm a trend change).
     """
 
-    trend: str
+    trend: Literal["UP", "DOWN", "RANGE"]
     higher_highs: bool
     higher_lows: bool
     lower_highs: bool
     lower_lows: bool
     last_swing_high: Decimal | None
     last_swing_low: Decimal | None
-    break_of_structure: bool
+    break_of_structure: Literal["NONE", "BULLISH", "BEARISH"]
     swing_high_count: int = 0
     swing_low_count: int = 0
     as_of_index: int = -1
@@ -938,29 +957,31 @@ class MarketStructure:
         }
 
 
-def market_structure(
-    bars: Sequence[Bar], lookback: int = 50, *, swing_lookback: int = 5
-) -> MarketStructure:
+def market_structure(bars: Sequence[Bar], lookback: int = 50) -> MarketStructure:
     """Classify structure from the swings inside the last ``lookback`` bars.
 
-    Rules (all deterministic, all computed from confirmed swings only):
+    Swings come from :func:`swing_points` with the module default
+    :data:`DEFAULT_SWING_LOOKBACK` (5) and only **confirmed** swings are used, so
+    the newest bars can never define the structure they are being judged by.
 
-    * **Uptrend** — the last two swing highs are higher *and* the last two swing
-      lows are higher (higher highs + higher lows).
-    * **Downtrend** — the mirror image (lower highs + lower lows).
-    * **Range** — anything else, including "higher highs but lower lows"
-      (an expanding range, which is not a trend).
-    * ``break_of_structure`` is ``True`` when the latest close is above the last
-      confirmed swing high (bullish break) or below the last confirmed swing low
-      (bearish break) **while the trend agrees** with that break; a break
-      against the prevailing trend is reported through ``trend`` staying
-      unchanged and the ``detail`` string, because a single close is not a
-      confirmed reversal.
+    Rules (all deterministic):
+
+    * **Uptrend** (``"UP"``) — the last two swing highs are higher *and* the last
+      two swing lows are higher (higher highs + higher lows).
+    * **Downtrend** (``"DOWN"``) — the mirror image (lower highs + lower lows).
+    * **Range** (``"RANGE"``) — anything else, including "higher highs but lower
+      lows" (an expanding range, which is not a trend) and every case with fewer
+      than two swings of either kind.
+
+    ``break_of_structure`` reports price against the last confirmed swing,
+    independently of ``trend``: ``"BULLISH"`` when the latest close is strictly
+    above the last confirmed swing high, ``"BEARISH"`` when strictly below the
+    last confirmed swing low, otherwise ``"NONE"``.
     """
     clean = _clean(bars)
     window = clean[-lookback:] if lookback and lookback > 0 else clean
     offset = len(clean) - len(window)
-    highs, lows = swing_points(window, swing_lookback)
+    highs, lows = swing_points(window, DEFAULT_SWING_LOOKBACK)
     highs = [(i + offset, t, p) for i, t, p in highs]
     lows = [(i + offset, t, p) for i, t, p in lows]
 
@@ -973,7 +994,7 @@ def market_structure(
         lower_lows = lows[-1][2] < lows[-2][2]
 
     if higher_highs and higher_lows:
-        trend = "UP"
+        trend: Literal["UP", "DOWN", "RANGE"] = "UP"
     elif lower_highs and lower_lows:
         trend = "DOWN"
     else:
@@ -982,19 +1003,21 @@ def market_structure(
     last_swing_high = highs[-1][2] if highs else None
     last_swing_low = lows[-1][2] if lows else None
     close = clean[-1].close if clean else None
-    break_of_structure = False
+    break_of_structure: Literal["NONE", "BULLISH", "BEARISH"] = "NONE"
     detail = ""
     if close is not None:
-        if trend == "UP" and last_swing_high is not None and close > last_swing_high:
-            break_of_structure = True
-            detail = "close above last confirmed swing high (bullish continuation)"
-        elif trend == "DOWN" and last_swing_low is not None and close < last_swing_low:
-            break_of_structure = True
-            detail = "close below last confirmed swing low (bearish continuation)"
-        elif trend == "UP" and last_swing_low is not None and close < last_swing_low:
-            detail = "close below last confirmed swing low against an UP structure"
-        elif trend == "DOWN" and last_swing_high is not None and close > last_swing_high:
-            detail = "close above last confirmed swing high against a DOWN structure"
+        if last_swing_high is not None and close > last_swing_high:
+            break_of_structure = "BULLISH"
+            detail = (
+                "close above the last confirmed swing high"
+                + (" (with the trend)" if trend == "UP" else f" against a {trend} structure")
+            )
+        elif last_swing_low is not None and close < last_swing_low:
+            break_of_structure = "BEARISH"
+            detail = (
+                "close below the last confirmed swing low"
+                + (" (with the trend)" if trend == "DOWN" else f" against a {trend} structure")
+            )
     if not detail:
         detail = f"{len(highs)} confirmed swing highs, {len(lows)} confirmed swing lows"
 
@@ -1071,6 +1094,9 @@ _BUNDLE_BB_PERIOD = 20
 _BUNDLE_BB_LOOKBACK = 100
 _BUNDLE_VWAP_PERIOD = 20
 _BUNDLE_STRUCTURE_LOOKBACK = 50
+
+#: Number of price buckets in the volume profile attached to the bundle.
+_BUNDLE_PROFILE_BINS = 24
 
 
 def _latest(series: Sequence[Any]) -> Any:
@@ -1238,7 +1264,9 @@ def compute_indicator_bundle(
             structure.last_swing_low
         )
 
-        profile = volume_profile(clean, bins=24, lookback=trailing_window or 200)
+        profile = volume_profile(
+            clean, bins=_BUNDLE_PROFILE_BINS, lookback=trailing_window or 200
+        )
         bundle[f"poc_{trailing_window or 200}_{suffix}"] = _json_scalar(profile["poc"])
         bundle[f"value_area_high_{suffix}"] = _json_scalar(profile["value_area_high"])
         bundle[f"value_area_low_{suffix}"] = _json_scalar(profile["value_area_low"])

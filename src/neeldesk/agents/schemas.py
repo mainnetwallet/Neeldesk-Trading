@@ -148,6 +148,10 @@ class TradePlan(StrictModel):
 
     # -- authoring metadata (not chosen by the model's core reasoning) -----
     loss_at_stop_usdt: Decimal = Decimal("0")
+    #: How many times the Head Trader revised the plan after a Critic veto.
+    #: Code owns this field; the model is never asked to supply it.  It is part
+    #: of the schema so a revised plan round-trips through validation unchanged.
+    revision_no: int = Field(default=0, ge=0, le=1)
 
     @field_validator("symbol")
     @classmethod
@@ -422,13 +426,76 @@ AGENT_SCHEMAS: dict[str, type[StrictModel]] = {
     "reviewer": ReviewerObservation,
 }
 
+#: Several roles produce a *different shape* depending on the meeting phase, so
+#: the schema is selected by an explicit usage key rather than by role alone:
+#:
+#: * an analyst's phase-1 report is an :class:`AnalystReport`, its debate
+#:   contribution is a :class:`DebateTurn`, and its binding vote is a
+#:   :class:`FinalVote`;
+#: * ``head_trader`` votes with :class:`FinalVote` and then authors a
+#:   :class:`HeadTraderPlan`;
+#: * ``position_manager`` reports exposure during a meeting (phase 1) and issues
+#:   a standalone action for an open position outside a meeting;
+#: * ``reviewer`` reports historical base rates during a meeting and writes a
+#:   post-trade observation afterwards.
+#:
+#: Every usage key is listed here so that no call site can silently fall back to
+#: the wrong shape.  ``AGENT_SCHEMAS`` maps a bare role to its *default* shape
+#: and is kept for documentation and for callers that are unambiguous.
+SCHEMA_BY_USAGE: dict[str, type[StrictModel]] = {
+    # -- single-shape roles ------------------------------------------------
+    "scanner": ScannerCandidate,
+    "news": NewsReport,
+    "critic": CriticReview,
+    # -- analyst roles, per phase -----------------------------------------
+    "technical": AnalystReport,
+    "orderflow": AnalystReport,
+    "derivatives": AnalystReport,
+    "technical:report": AnalystReport,
+    "orderflow:report": AnalystReport,
+    "derivatives:report": AnalystReport,
+    "technical:debate": DebateTurn,
+    "orderflow:debate": DebateTurn,
+    "derivatives:debate": DebateTurn,
+    "technical:vote": FinalVote,
+    "orderflow:vote": FinalVote,
+    "derivatives:vote": FinalVote,
+    # -- advocates ---------------------------------------------------------
+    "bull": DebateTurn,
+    "bear": DebateTurn,
+    # -- head trader -------------------------------------------------------
+    "head_trader": HeadTraderPlan,
+    "head_trader:vote": FinalVote,
+    "head_trader:plan": HeadTraderPlan,
+    # -- position manager --------------------------------------------------
+    "position_manager": PositionManagerAction,
+    "position_manager:report": ExposureReport,
+    "position_manager:action": PositionManagerAction,
+    # -- reviewer ----------------------------------------------------------
+    "reviewer": ReviewerObservation,
+    "reviewer:history": HistoryReport,
+    "reviewer:observation": ReviewerObservation,
+}
+
 VOTING_ROLES: tuple[str, ...] = ("technical", "orderflow", "derivatives", "head_trader")
 ADVISORY_ROLES: tuple[str, ...] = ("news", "position_manager", "reviewer")
 
 
+def model_for(usage: str) -> type[StrictModel]:
+    """Resolve a ``role`` or ``role:usage`` key to its Pydantic model."""
+    if usage in SCHEMA_BY_USAGE:
+        return SCHEMA_BY_USAGE[usage]
+    if usage in AGENT_SCHEMAS:
+        return AGENT_SCHEMAS[usage]
+    raise KeyError(
+        f"Unknown agent usage {usage!r}; expected a role in {sorted(AGENT_SCHEMAS)} "
+        f"or a usage key in {sorted(SCHEMA_BY_USAGE)}"
+    )
+
+
 def schema_for(role: str) -> dict[str, Any]:
-    """JSON Schema for ``role``, ready for ``strict: true`` structured output."""
-    model = AGENT_SCHEMAS[role]
+    """JSON Schema for ``role`` (or ``role:usage``), ready for ``strict: true``."""
+    model = model_for(role)
     schema = model.model_json_schema()
     return _make_strict(schema)
 
@@ -486,6 +553,7 @@ def _collect_defs(schema: dict[str, Any]) -> dict[str, Any]:
 __all__ = [
     "ADVISORY_ROLES",
     "AGENT_SCHEMAS",
+    "SCHEMA_BY_USAGE",
     "AnalystReport",
     "Confidence",
     "CriticReview",
@@ -506,5 +574,6 @@ __all__ = [
     "Trigger",
     "VOTING_ROLES",
     "Vote",
+    "model_for",
     "schema_for",
 ]
