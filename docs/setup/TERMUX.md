@@ -65,26 +65,25 @@ uv venv --python 3.12 .venv
 
 The last line must print `Python 3.12.x`. `setup` reuses this `.venv`.
 
-### 1f. Configure (test setup: nothing to edit)
+### 1f. Configure
 
 ```bash
-cp deploy/env.test .env
-sed -i 's#^OPENAI_API_KEY=.*#OPENAI_API_KEY=YOUR_KEY#' .env
+cp .env.example .env
+sed -i 's#^DATABASE_URL=.*#DATABASE_URL=sqlite+aiosqlite:///./neeldesk.db#' .env
+nano .env
 ```
 
-Replace `YOUR_KEY` with your AI router key. That is the only value you add.
+The `sed` line sets `DATABASE_URL` to SQLite for you, so leave that line alone. In nano,
+change these lines (save with `Ctrl+O`, `Enter`, then `Ctrl+X`):
 
-The test file is already set for a SQLite database, the AI router
-(`https://apirouterclaude.onrender.com/v1`), `NEELDESK_ENV=demo`, `ALLOW_LIVE=false`, and an
-automatically generated session secret. Dashboard login: user `admin`, password
-`neeldesk-test`.
+| Line | Set it to |
+|---|---|
+| `DASHBOARD_ADMIN_PASSWORD` | your own password |
+| `SESSION_SECRET_KEY` | a long random string (make one with `head -c 32 /dev/urandom \| od -An -tx1 \| tr -d ' \n'`) |
+| `BINANCE_API_KEY` / `BINANCE_API_SECRET` | your **demo/testnet** key |
+| `OPENAI_API_KEY` | your key |
 
-The Binance keys are blank, so the dashboard and PAPER book run but exchange calls that
-need a key will fail. Add your **demo/testnet** `BINANCE_API_KEY` / `BINANCE_API_SECRET`
-later with `nano .env`. If your router uses a different model name, set `OPENAI_MODEL` too.
-
-`deploy/env.test` is for local testing only. It has a well-known dashboard password.
-Never use it for LIVE.
+Leave `NEELDESK_ENV=demo` and `ALLOW_LIVE=false`.
 
 ### 1g. Install and run
 
@@ -96,7 +95,7 @@ chmod +x neeldesk.sh
 
 `setup` takes several minutes (it installs Python packages and builds the dashboard).
 When `start` prints `Dashboard listening on http://127.0.0.1:8420`, open that address in
-your phone's browser and log in as `admin` with password `neeldesk-test`.
+your phone's browser and log in as `admin` with your password.
 
 ---
 
