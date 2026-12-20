@@ -65,25 +65,27 @@ uv venv --python 3.12 .venv
 
 The last line must print `Python 3.12.x`. `setup` reuses this `.venv`.
 
-### 1f. Configure
+### 1f. Configure (one value to add)
 
 ```bash
 cp .env.example .env
-sed -i 's#^DATABASE_URL=.*#DATABASE_URL=sqlite+aiosqlite:///./neeldesk.db#' .env
-nano .env
+sed -i 's#^OPENAI_API_KEY=.*#OPENAI_API_KEY=YOUR_KEY#' .env
 ```
 
-The `sed` line sets `DATABASE_URL` to SQLite for you, so leave that line alone. In nano,
-change these lines (save with `Ctrl+O`, `Enter`, then `Ctrl+X`):
+Replace `YOUR_KEY` with your AI router key. That is the only value you add.
 
-| Line | Set it to |
-|---|---|
-| `DASHBOARD_ADMIN_PASSWORD` | your own password |
-| `SESSION_SECRET_KEY` | a long random string (make one with `head -c 32 /dev/urandom \| od -An -tx1 \| tr -d ' \n'`) |
-| `BINANCE_API_KEY` / `BINANCE_API_SECRET` | your **demo/testnet** key |
-| `OPENAI_API_KEY` | your key |
+`.env.example` is already set for testing: SQLite database, the AI router
+(`https://apirouterclaude.onrender.com/v1`), `NEELDESK_ENV=demo`, `ALLOW_LIVE=false`, and an
+automatically generated session secret. Dashboard login: user `admin`, password
+`neeldesk-test`.
 
-Leave `NEELDESK_ENV=demo` and `ALLOW_LIVE=false`.
+The Binance keys are still placeholders, so the dashboard and PAPER book run but exchange
+calls that need a key will fail. Add your **demo/testnet** `BINANCE_API_KEY` /
+`BINANCE_API_SECRET` later with `nano .env`. If your router uses a different model name,
+set `OPENAI_MODEL` too.
+
+These defaults are for local testing only. Before any LIVE use, set a real dashboard
+password and your own keys, and follow `RUNBOOK.md`.
 
 ### 1g. Install and run
 
@@ -95,7 +97,7 @@ chmod +x neeldesk.sh
 
 `setup` takes several minutes (it installs Python packages and builds the dashboard).
 When `start` prints `Dashboard listening on http://127.0.0.1:8420`, open that address in
-your phone's browser and log in as `admin` with your password.
+your phone's browser and log in as `admin` with password `neeldesk-test`.
 
 ---
 
