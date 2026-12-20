@@ -407,6 +407,14 @@ def classify_regime(
             )
         result.reasons.extend(reasons)
         return result
+    # A missing percentile is *not* evidence against a squeeze.  Say so
+    # explicitly, so "we could not test" never reads as "we tested and it is
+    # wide" in a prompt or in the review log.
+    squeeze_note = _squeeze_unavailable_reason(
+        clean_4h, clean_1h, bb_pct_4h, bb_pct_1h, squeeze_value
+    )
+    if squeeze_note:
+        reasons.append(squeeze_note)
 
     # ---- 3. TREND ---------------------------------------------------------
     if result.adx_4h is not None and result.ema50_slope_4h is not None:
@@ -484,6 +492,48 @@ def _bb_width_samples(bars: Sequence[Bar]) -> int:
     defined = sum(1 for v in width if v is not None)
     # The percentile excludes the current width, so the sample is one smaller.
     return max(0, defined - 1)
+
+
+def _squeeze_unavailable_reason(
+    bars_4h: Sequence[Bar],
+    bars_1h: Sequence[Bar],
+    bb_pct_4h: float | None,
+    bb_pct_1h: float | None,
+    squeeze_value: float | None,
+) -> str:
+    """Explain a skipped SQUEEZE test, or return ``""`` when it did not apply.
+
+    Three distinct situations, each reported differently so a reader can tell
+    "no data" from "tested and not squeezed":
+
+    * a percentile *was* computed and simply exceeded the threshold -> ``""``
+      (a normal negative result needs no apology);
+    * neither timeframe had enough widths for the percentile -> "insufficient
+      history", naming the timeframe that was tried;
+    * a percentile exists but the sample was too small to trust -> "sample too
+      small", naming the sample size.
+    """
+    if squeeze_value is not None:
+        return ""
+    samples_4h = _bb_width_samples(bars_4h)
+    samples_1h = _bb_width_samples(bars_1h)
+    if bb_pct_4h is None and bb_pct_1h is None:
+        return (
+            "SQUEEZE not evaluated: insufficient history for a Bollinger width "
+            f"percentile (4h widths {samples_4h}, 1h widths {samples_1h}, "
+            f"need >= {MIN_SQUEEZE_SAMPLES})"
+        )
+    if bb_pct_4h is not None:
+        return (
+            f"SQUEEZE not evaluated on 4h: sample of {samples_4h} widths is below "
+            f"the {MIN_SQUEEZE_SAMPLES} minimum; 1h percentile "
+            f"{_fmt(bb_pct_1h, 1)} with {samples_1h} widths"
+        )
+    return (
+        f"SQUEEZE not evaluated on 1h: sample of {samples_1h} widths is below the "
+        f"{MIN_SQUEEZE_SAMPLES} minimum; 4h percentile {_fmt(bb_pct_4h, 1)} with "
+        f"{samples_4h} widths"
+    )
 
 
 def _as_of(bars_4h: Sequence[Bar], bars_1h: Sequence[Bar]) -> datetime:

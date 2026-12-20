@@ -1148,6 +1148,29 @@ def compute_indicator_bundle(
     ``btc_eth_correlation``-style entries are *not* built here (correlation is
     exposed as a function so the caller decides which two series to pair).
 
+    **Units.** Every ratio key states its unit in its name so a prompt can never
+    misread one; the sweeps below are the authoritative list.
+
+    ===========================  =======  ==========================================
+    key                          unit     meaning
+    ===========================  =======  ==========================================
+    ``atr_14_<tf>``              price    ATR in quote currency
+    ``atr_pct_14_<tf>``          PERCENT  ``100 * ATR / reference_price`` (e.g. 1.2)
+    ``adx_14_<tf>``              0-100    Wilder ADX, e.g. 31.4 (NOT 0-1)
+    ``plus_di_14_<tf>``          0-100    ``+DI``
+    ``minus_di_14_<tf>``         0-100    ``-DI``
+    ``rsi_14_<tf>``              0-100    Wilder RSI (flat series -> 50)
+    ``bb_width_<tf>``            FRACTION ``(upper - lower) / middle`` (e.g. 0.0751)
+    ``bb_width_pct_<tf>``        PERCENT  ``100 * bb_width`` (e.g. 7.51)
+    ``bb_width_percentile_<tf>`` 0-100    mid-rank percentile of ``bb_width``
+    ``atr_pct_percentile_<tf>``  0-100    mid-rank percentile of ``atr_pct``
+    ``ema20_slope_<tf>``         FRACTION relative EMA change over 10 bars
+    ``macd_*``                   price    MACD line / signal / histogram
+    ``vwap_*``                   price    session-anchored and 20-bar rolling
+    ``volume_ratio_20_<tf>``     x        last volume / SMA(volume, 20)
+    ``structure_<tf>_trend``     literal  ``"UP"`` | ``"DOWN"`` | ``"RANGE"``
+    ===========================  =======  ==========================================
+
     ``atr_pct_14_<tf>`` is ``100 * ATR14 / reference_price`` (percent of the
     reference price, normally the last close), which is the volatility measure
     the Scanner ranks on and the regime classifier thresholds.
@@ -1218,8 +1241,16 @@ def compute_indicator_bundle(
         bundle[f"bb_upper_{suffix}"] = _json_scalar(_latest(upper))
         bundle[f"bb_middle_{suffix}"] = _json_scalar(_latest(middle))
         bundle[f"bb_lower_{suffix}"] = _json_scalar(_latest(lower))
-        bundle[f"bb_width_{suffix}"] = _json_scalar(_latest(width))
-        bundle[f"bb_width_pct_{suffix}"] = _json_scalar(_latest(width))
+        latest_width = _latest(width)
+        # Unit contract, made explicit because the two keys would otherwise lie:
+        #   bb_width_<tf>      -> FRACTION of price, e.g. "0.0751"
+        #   bb_width_pct_<tf>  -> PERCENT of price,  e.g. "7.51"
+        # `bollinger()` returns the fraction (the standard definition), so the
+        # `_pct` key is the fraction scaled by 100 and nothing else.
+        bundle[f"bb_width_{suffix}"] = _json_scalar(latest_width)
+        bundle[f"bb_width_pct_{suffix}"] = _json_scalar(
+            (HUNDRED * latest_width) if latest_width is not None else None
+        )
         bundle[f"bb_width_percentile_{suffix}"] = _json_scalar(
             _latest(
                 bollinger_width_percentile(
