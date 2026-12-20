@@ -54,6 +54,13 @@ from neeldesk.money import ZERO, to_decimal
 
 logger = logging.getLogger("neeldesk.engine.runtime")
 
+#: A symbol's derivatives snapshot is reused for this long, so back-to-back meetings and
+#: the analysts' repeated calls do not hammer the public REST endpoints.
+_DERIVATIVES_TTL_SECONDS = 60.0
+#: After a total outage retry sooner, but not on every single meeting.
+_DERIVATIVES_RETRY_SECONDS = 20.0
+_DERIVATIVES_CALL_TIMEOUT_SECONDS = 6.0
+
 #: Process-wide runtime instance.
 #:
 #: ``neeldesk.cli`` constructs the FastAPI app and the engine runtime in that
@@ -120,6 +127,8 @@ class EngineRuntime:
             alert=self._alert,
         )
         self.filters: dict[str, SymbolFilters] = {}
+        #: symbol -> (monotonic expiry, derivatives snapshot) for the meeting context.
+        self._derivatives_cache: dict[str, tuple[float, dict[str, Any]]] = {}
         #: Live "which agent is doing what" feed behind the dashboard's Agents page.
         self.agent_activity = AgentActivityTracker()
         self.risk = RiskGovernor(RiskLimits.from_settings(self.settings))
@@ -772,6 +781,7 @@ class EngineRuntime:
             "leverage_bracket_max": self._bracket_max.get(symbol),
             "setup": signal,
             **self._market_summary(symbol),
+            **(await self._derivatives_summary(symbol)),
         }
 
     def _market_summary(self, symbol: str) -> dict[str, Any]:
@@ -813,6 +823,175 @@ class EngineRuntime:
         if len(bars) < 30:
             out["data_note"] = f"Only {len(bars)} 15m candles of history are available."
         return out
+
+    async def _derivatives_summary(self, symbol: str) -> dict[str, Any]:
+        """Funding, open interest, positioning ratios and basis for the Derivatives Analyst.
+
+        Every endpoint is fetched independently with its own timeout, so one failing or
+        unsupported endpoint (for example ``/futures/data/*`` on the demo host) costs only its
+        own fields.  The result always carries an explicit ``status`` (``OK`` / ``PARTIAL`` /
+        ``NO_DATA``) and the reason for anything missing, so the analyst can tell a data
+        outage from a genuine view of the market.
+        """
+        now = time.monotonic()
+        cached = self._derivatives_cache.get(symbol)
+        if cached is not None and now < cached[0]:
+            return {"derivatives": dict(cached[1])}
+
+        rest = self.rest
+        if rest is None:
+            snap: dict[str, Any] = {
+                "status": "NO_DATA",
+                "missing": ["all"],
+                "note": "No exchange REST client is available, so no derivatives data was fetched. "
+                "This is a data outage, not a market signal.",
+            }
+            return {"derivatives": snap}
+
+        requests: dict[str, tuple[str, tuple[Any, ...], dict[str, Any]]] = {
+            "premium_index": ("get_premium_index", (symbol,), {}),
+            "funding_history": ("get_funding_rate", (symbol,), {"limit": 100}),
+            "open_interest": ("get_open_interest", (symbol,), {}),
+            "open_interest_hist": ("get_open_interest_hist", (symbol, "15m"), {"limit": 8}),
+            "global_long_short_accounts": (
+                "get_global_long_short_account_ratio", (symbol, "15m"), {"limit": 4},
+            ),
+            "top_long_short_positions": (
+                "get_top_long_short_position_ratio", (symbol, "15m"), {"limit": 4},
+            ),
+            "taker_buy_sell": ("get_taker_long_short_ratio", (symbol, "15m"), {"limit": 4}),
+        }
+        fetched = await asyncio.gather(
+            *(self._derivatives_call(rest, name, *spec) for name, spec in requests.items())
+        )
+        data = {name: value for name, value, _err in fetched if _err is None}
+        errors = {name: err for name, _value, err in fetched if err is not None}
+
+        snap = {"fetched_at": datetime.now(tz=UTC).isoformat(), "source": "binance_futures_rest"}
+
+        def dec(value: Any) -> Decimal | None:
+            try:
+                return to_decimal(value) if value is not None and value != "" else None
+            except Exception:
+                return None
+
+        def oldest_first(rows: Any) -> list[dict[str, Any]]:
+            items = [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
+            return sorted(items, key=lambda r: int(r.get("timestamp") or r.get("fundingTime") or 0))
+
+        premium = data.get("premium_index")
+        if isinstance(premium, list):
+            premium = next((p for p in premium if str(p.get("symbol", "")).upper() == symbol), None)
+        funding_now: Decimal | None = None
+        if isinstance(premium, dict):
+            mark, index = dec(premium.get("markPrice")), dec(premium.get("indexPrice"))
+            funding_now = dec(premium.get("lastFundingRate"))
+            if mark is not None:
+                snap["mark_price"] = format(mark, "f")
+            if index is not None:
+                snap["index_price"] = format(index, "f")
+            if mark is not None and index is not None and index > ZERO:
+                snap["basis_bps"] = round(float((mark - index) / index * 10000), 3)
+            if funding_now is not None:
+                snap["funding_rate"] = format(funding_now, "f")
+            next_ms = premium.get("nextFundingTime")
+            if next_ms:
+                with contextlib.suppress(Exception):
+                    snap["next_funding_time"] = datetime.fromtimestamp(
+                        int(next_ms) / 1000, tz=UTC
+                    ).isoformat()
+
+        history = [dec(r.get("fundingRate")) for r in oldest_first(data.get("funding_history"))]
+        history = [h for h in history if h is not None]
+        if history:
+            current = funding_now if funding_now is not None else history[-1]
+            snap["funding_rate_last_settled"] = format(history[-1], "f")
+            snap["funding_percentile"] = round(
+                sum(1 for h in history if h <= current) / len(history) * 100, 1
+            )
+            snap["funding_percentile_samples"] = len(history)
+            if funding_now is None:
+                snap["funding_rate"] = format(history[-1], "f")
+
+        oi = data.get("open_interest")
+        if isinstance(oi, dict) and dec(oi.get("openInterest")) is not None:
+            snap["open_interest"] = format(dec(oi["openInterest"]), "f")
+        oi_rows = oldest_first(data.get("open_interest_hist"))
+        if len(oi_rows) >= 2:
+            first, last = dec(oi_rows[0].get("sumOpenInterest")), dec(oi_rows[-1].get("sumOpenInterest"))
+            if first is not None and last is not None and first > ZERO:
+                snap["open_interest_change_pct"] = round(float((last - first) / first * 100), 3)
+                snap["open_interest_change_window"] = f"{len(oi_rows)} x 15m bars"
+
+        def ratio_block(key: str, prefix: str, value_field: str, extra: tuple[tuple[str, str], ...]) -> None:
+            rows = oldest_first(data.get(key))
+            if not rows:
+                return
+            latest = rows[-1]
+            if dec(latest.get(value_field)) is not None:
+                snap[f"{prefix}_ratio"] = format(dec(latest[value_field]), "f")
+            for source, label in extra:
+                if dec(latest.get(source)) is not None:
+                    snap[f"{prefix}_{label}"] = format(dec(latest[source]), "f")
+            oldest = dec(rows[0].get(value_field))
+            if len(rows) >= 2 and oldest is not None:
+                snap[f"{prefix}_ratio_oldest_in_window"] = format(oldest, "f")
+
+        ratio_block(
+            "global_long_short_accounts", "global_long_short_account", "longShortRatio",
+            (("longAccount", "long_share"), ("shortAccount", "short_share")),
+        )
+        ratio_block(
+            "top_long_short_positions", "top_trader_long_short_position", "longShortRatio",
+            (("longAccount", "long_share"), ("shortAccount", "short_share")),
+        )
+        ratio_block(
+            "taker_buy_sell", "taker_buy_sell", "buySellRatio",
+            (("buyVol", "buy_volume"), ("sellVol", "sell_volume")),
+        )
+
+        useful = {k for k in snap if k not in {"fetched_at", "source"}}
+        core_ok = "funding_rate" in snap and "open_interest" in snap
+        if not useful:
+            snap["status"] = "NO_DATA"
+        elif core_ok and not errors:
+            snap["status"] = "OK"
+        else:
+            snap["status"] = "PARTIAL"
+        if errors:
+            snap["missing"] = sorted(errors)
+            snap["errors"] = errors
+        if snap["status"] == "NO_DATA":
+            snap["note"] = (
+                "Every derivatives endpoint failed. This is a data outage, not a market signal: "
+                "report NO_DATA rather than reading it as a bearish or bullish view."
+            )
+        elif snap["status"] == "PARTIAL":
+            snap["note"] = "Some derivatives fields are missing (see 'missing'); use only the fields present."
+        snap["liquidations_note"] = "Recent forceOrder liquidation prints are not part of this snapshot."
+
+        if snap["status"] != "OK":
+            logger.warning(
+                "Derivatives data for %s is %s: %s", symbol, snap["status"], errors or "no usable fields"
+            )
+        ttl = _DERIVATIVES_RETRY_SECONDS if snap["status"] == "NO_DATA" else _DERIVATIVES_TTL_SECONDS
+        self._derivatives_cache[symbol] = (now + ttl, dict(snap))
+        return {"derivatives": snap}
+
+    @staticmethod
+    async def _derivatives_call(
+        rest: Any, name: str, method: str, args: tuple[Any, ...], kwargs: dict[str, Any]
+    ) -> tuple[str, Any, str | None]:
+        """One REST call with a timeout; never raises (except on cancellation)."""
+        try:
+            value = await asyncio.wait_for(
+                getattr(rest, method)(*args, **kwargs), timeout=_DERIVATIVES_CALL_TIMEOUT_SECONDS
+            )
+            return name, value, None
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            return name, None, f"{type(exc).__name__}: {exc}"[:200]
 
     async def _alert(
         self,

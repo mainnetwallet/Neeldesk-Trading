@@ -130,3 +130,84 @@ async def test_failed_backfill_logs_the_error_type_even_when_its_message_is_empt
     with caplog.at_level("WARNING", logger="neeldesk.engine.runtime"):
         assert await runtime.chart_payload(symbol, "15m", 300) is None
     assert any("ConnectTimeout" in record.getMessage() for record in caplog.records)
+
+
+class _DerivativesRest:
+    """Stub public REST client with the Binance futures derivatives payload shapes."""
+
+    async def get_premium_index(self, symbol=None):
+        return {
+            "symbol": symbol, "markPrice": "100.10", "indexPrice": "100.00",
+            "lastFundingRate": "0.00010000", "nextFundingTime": 1_800_000_000_000,
+        }
+
+    async def get_funding_rate(self, symbol, **kwargs):
+        return [
+            {"symbol": symbol, "fundingRate": r, "fundingTime": 1_700_000_000_000 + i}
+            for i, r in enumerate(["-0.0001", "0.0000", "0.0001", "0.0002"])
+        ]
+
+    async def get_open_interest(self, symbol):
+        return {"symbol": symbol, "openInterest": "5000", "time": 1}
+
+    async def get_open_interest_hist(self, symbol, period, **kwargs):
+        return [
+            {"sumOpenInterest": "4000", "timestamp": 1},
+            {"sumOpenInterest": "5000", "timestamp": 2},
+        ]
+
+    async def get_global_long_short_account_ratio(self, symbol, period="5m", **kwargs):
+        return [{"longShortRatio": "1.50", "longAccount": "0.60", "shortAccount": "0.40", "timestamp": 1}]
+
+    async def get_top_long_short_position_ratio(self, symbol, period="5m", **kwargs):
+        return [{"longShortRatio": "0.80", "longAccount": "0.44", "shortAccount": "0.56", "timestamp": 1}]
+
+    async def get_taker_long_short_ratio(self, symbol, period="5m", **kwargs):
+        return [{"buySellRatio": "1.10", "buyVol": "11", "sellVol": "10", "timestamp": 1}]
+
+
+@pytest.mark.asyncio
+async def test_meeting_context_carries_derivatives_data(runtime_settings):  # noqa: F811
+    """Regression: the Derivatives Analyst saw no funding/OI/ratios and always voted NO_TRADE."""
+    runtime = await build_runtime(runtime_settings)
+    symbol = next(iter(runtime.filters))
+    runtime.loop.marks[symbol] = __import__("decimal").Decimal("100")
+    runtime.rest = _DerivativesRest()
+    context = await runtime._build_context(symbol, {"symbol": symbol, "direction": "LONG"})
+    d = context["derivatives"]
+    assert d["status"] == "OK"
+    assert d["funding_rate"] == "0.00010000" and d["funding_percentile"] == 75.0
+    assert d["open_interest"] == "5000" and d["open_interest_change_pct"] == 25.0
+    assert d["basis_bps"] == 10.0
+    assert d["global_long_short_account_ratio"] == "1.50"
+    assert d["top_trader_long_short_position_ratio"] == "0.80"
+    assert d["taker_buy_sell_ratio"] == "1.10"
+
+
+@pytest.mark.asyncio
+async def test_derivatives_context_survives_partial_and_total_outages(runtime_settings):  # noqa: F811
+    import httpx
+
+    runtime = await build_runtime(runtime_settings)
+    symbol = next(iter(runtime.filters))
+    runtime.loop.marks[symbol] = __import__("decimal").Decimal("100")
+
+    class NoStatsRest(_DerivativesRest):
+        async def get_open_interest_hist(self, *a, **k):
+            raise RuntimeError("404 on demo host")
+
+    runtime.rest = NoStatsRest()
+    partial = (await runtime._build_context(symbol, {"symbol": symbol}))["derivatives"]
+    assert partial["status"] == "PARTIAL" and partial["missing"] == ["open_interest_hist"]
+    assert partial["funding_rate"] == "0.00010000"
+
+    class DeadRest:
+        def __getattr__(self, name):
+            async def fail(*a, **k):
+                raise httpx.ConnectTimeout("")
+            return fail
+
+    runtime._derivatives_cache.clear()
+    runtime.rest = DeadRest()
+    dead = (await runtime._build_context(symbol, {"symbol": symbol}))["derivatives"]
+    assert dead["status"] == "NO_DATA" and "data outage" in dead["note"]
