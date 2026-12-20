@@ -80,6 +80,9 @@ export function TopBar({
   const paperOn = paperBook?.enabled === true;
   const viewingLive = activeBook === 'LIVE';
   const selectedOn = viewingLive ? liveOn : paperOn;
+  // Until /api/status has delivered the books we do not know the state, so the switch must not
+  // claim "Start": after a page refresh that label sent a second start to an already-running book.
+  const selectedKnown = viewingLive ? true : paperBook != null;
   const killState = status?.kill_switch.state ?? 'IDLE';
   const killActive = killState !== 'IDLE';
 
@@ -155,9 +158,11 @@ export function TopBar({
                 ? `Start LIVE trading — currently blocked: ${liveBlockReason ?? 'not permitted'}`
                 : `Start ${activeBook} trading`
           }
-          disabled={killActive}
+          disabled={killActive || !selectedKnown}
           title={
-            killActive
+            !selectedKnown
+              ? `Loading ${activeBook} state…`
+              : killActive
               ? `${activeBook} toggle is locked while the kill switch is running`
               : viewingLive
                 ? (liveDisabledReason ?? (liveOn ? 'Stop LIVE trading' : 'Start LIVE trading'))
@@ -169,7 +174,7 @@ export function TopBar({
           data-testid="toggle-book"
           data-live-allowed={liveAllowed ? 'true' : 'false'}
         >
-          {selectedOn ? `■ Stop ${activeBook}` : `▶ Start ${activeBook}`}
+          {!selectedKnown ? `… ${activeBook}` : selectedOn ? `■ Stop ${activeBook}` : `▶ Start ${activeBook}`}
         </button>
         {liveOn ? <Tag kind="live">LIVE</Tag> : <Tag kind="paper">PAPER</Tag>}
       </div>

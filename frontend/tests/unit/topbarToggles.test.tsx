@@ -19,13 +19,13 @@ const book = (name: 'PAPER' | 'LIVE', enabled: boolean): BookState => ({
   open_positions: 0,
 });
 
-function setup(paperOn: boolean, liveOn = false, activeBook: 'PAPER' | 'LIVE' = 'PAPER') {
+function setup(paperOn: boolean, liveOn = false, activeBook: 'PAPER' | 'LIVE' = 'PAPER', paperLoaded = true) {
   const onRequestToggleBook = vi.fn();
   render(
     <TopBar
       status={null}
       activeBook={activeBook}
-      paperBook={book('PAPER', paperOn)}
+      paperBook={paperLoaded ? book('PAPER', paperOn) : null}
       liveBook={book('LIVE', liveOn)}
       liveAllowed
       liveBlockReason={null}
@@ -66,5 +66,14 @@ describe('TopBar single start/stop switch', () => {
     expect(screen.getByTestId('toggle-book').textContent).toContain('Start LIVE');
     fireEvent.click(screen.getByTestId('toggle-book'));
     expect(toggle).toHaveBeenCalledWith('LIVE', true);
+  });
+
+  it('does not offer "Start PAPER" before the book state has loaded', () => {
+    const toggle = setup(false, false, 'PAPER', false);
+    const button = screen.getByTestId('toggle-book') as HTMLButtonElement;
+    expect(button.textContent).not.toContain('Start');
+    expect(button.disabled).toBe(true);
+    fireEvent.click(button);
+    expect(toggle).not.toHaveBeenCalled();
   });
 });

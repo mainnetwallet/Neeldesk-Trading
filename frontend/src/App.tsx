@@ -207,6 +207,16 @@ export function App() {
       dispatch({ type: 'live/frame', channel: frameChannel(frame.type), at: Date.now() });
     });
 
+    // The engine pushes no status frames, so poll /api/status: the book switch and the header
+    // would otherwise only ever show the state from the first load.
+    const statusPoll = window.setInterval(() => {
+      if (document.visibilityState === 'hidden') return;
+      void api
+        .status()
+        .then((status) => dispatch({ type: 'status/loaded', status }))
+        .catch(() => undefined);
+    }, 5_000);
+
     // Watchdog: a channel with no frame inside the ceiling is marked stale, so the UI
     // greys the panel and shows the age rather than leaving an old number looking live.
     const watchdog = window.setInterval(() => {
@@ -216,6 +226,7 @@ export function App() {
     return () => {
       off();
       offStatus();
+      window.clearInterval(statusPoll);
       window.clearInterval(watchdog);
       getLiveClient().disconnect();
     };
@@ -256,6 +267,12 @@ export function App() {
         try {
           await api.toggleBook(book, next);
           dispatch({ type: 'book/enabled', book, enabled: next });
+          // Re-sync from the server so the switch always shows what the engine really holds.
+          try {
+            dispatch({ type: 'status/loaded', status: await api.status() });
+          } catch {
+            /* the optimistic value stays until the next poll */
+          }
         } catch (e) {
           if (e instanceof ApiError && e.isReauthRequired) {
             setReauthReason('Changing the LIVE book state requires a fresh re-authentication.');
