@@ -24,6 +24,15 @@ A **Linux VPS** in a region Binance Futures serves (not a blocked region such as
 with low latency to Binance is the recommended target for LIVE. Windows Server works
 too and is a first-class target, but it is still a server.
 
+### Switching between demo and live endpoints
+
+`.env` holds two sets: `BINANCE_DEMO_*` (Demo Trading) and `BINANCE_LIVE_*` (real account). `NEELDESK_ENV`
+picks one: `demo`/`testnet` -> DEMO set, `prod` -> LIVE set. To go live set `NEELDESK_ENV=prod`,
+`ALLOW_LIVE=true` and the `BINANCE_LIVE_*` key, restart, run `preflight`, then switch LIVE on in the
+dashboard. To go back to testing set `NEELDESK_ENV=demo` and restart. Leave `BINANCE_REST_URL`,
+`BINANCE_WS_URL`, `BINANCE_API_KEY` and `BINANCE_API_SECRET` empty: when set they override both sets
+and the switch stops working. Changing the environment or key invalidates the stored preflight.
+
 ### Checklist before the first LIVE trade
 
 - [ ] Dedicated sub-account or API key. Nothing else trades with it.

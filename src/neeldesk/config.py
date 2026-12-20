@@ -185,8 +185,25 @@ class Settings(BaseSettings):
     live_enabled: bool = Field(default=False, alias="LIVE_ENABLED")
 
     # -- 3. Binance --------------------------------------------------------
-    binance_rest_url: str = Field(default="https://demo-fapi.binance.com", alias="BINANCE_REST_URL")
-    binance_ws_url: str = Field(default="wss://fstream.binancefuture.com", alias="BINANCE_WS_URL")
+    # Two endpoint/credential sets live side by side.  ``NEELDESK_ENV`` picks one: ``prod`` uses
+    # the LIVE set, every other environment (demo, testnet, test) the DEMO set.  The four
+    # ``binance_*`` fields below are the *effective* values the rest of the code reads; they are
+    # filled from the matching set unless ``BINANCE_REST_URL`` / ``BINANCE_WS_URL`` /
+    # ``BINANCE_API_KEY`` / ``BINANCE_API_SECRET`` are set explicitly (an explicit value wins).
+    binance_demo_rest_url: str = Field(
+        default="https://demo-fapi.binance.com", alias="BINANCE_DEMO_REST_URL"
+    )
+    binance_demo_ws_url: str = Field(
+        default="wss://fstream.binancefuture.com", alias="BINANCE_DEMO_WS_URL"
+    )
+    binance_demo_api_key: str = Field(default="", alias="BINANCE_DEMO_API_KEY")
+    binance_demo_api_secret: str = Field(default="", alias="BINANCE_DEMO_API_SECRET")
+    binance_live_rest_url: str = Field(default="https://fapi.binance.com", alias="BINANCE_LIVE_REST_URL")
+    binance_live_ws_url: str = Field(default="wss://fstream.binance.com", alias="BINANCE_LIVE_WS_URL")
+    binance_live_api_key: str = Field(default="", alias="BINANCE_LIVE_API_KEY")
+    binance_live_api_secret: str = Field(default="", alias="BINANCE_LIVE_API_SECRET")
+    binance_rest_url: str = Field(default="", alias="BINANCE_REST_URL")
+    binance_ws_url: str = Field(default="", alias="BINANCE_WS_URL")
     binance_api_key: str = Field(default="", alias="BINANCE_API_KEY")
     binance_api_secret: str = Field(default="", alias="BINANCE_API_SECRET")
     binance_recv_window: int = Field(default=5000, alias="BINANCE_RECV_WINDOW")
@@ -332,7 +349,15 @@ class Settings(BaseSettings):
     # Validators
     # ------------------------------------------------------------------
 
-    @field_validator("binance_api_key", "binance_api_secret", mode="before")
+    @field_validator(
+        "binance_api_key",
+        "binance_api_secret",
+        "binance_demo_api_key",
+        "binance_demo_api_secret",
+        "binance_live_api_key",
+        "binance_live_api_secret",
+        mode="before",
+    )
     @classmethod
     def _clean_binance_credential(cls, value: Any) -> Any:
         """Drop whitespace and wrapping quotes from a pasted API key or secret.
@@ -380,6 +405,26 @@ class Settings(BaseSettings):
     @classmethod
     def _validate_dashboard_host(cls, value: str) -> str:
         return value.strip() or "127.0.0.1"
+
+    @model_validator(mode="after")
+    def _select_binance_endpoints(self) -> "Settings":
+        """Fill the effective Binance URLs and credentials from the set ``NEELDESK_ENV`` selects.
+
+        ``prod`` -> the LIVE set (mainnet); ``demo`` / ``testnet`` / ``test`` -> the DEMO set.
+        An explicitly configured ``BINANCE_*`` value is left alone.  The host guard still decides
+        whether a URL is allowed for the environment, so a mismatch is refused, never followed.
+        """
+        live = self.neeldesk_env.is_production
+        chosen = {
+            "binance_rest_url": self.binance_live_rest_url if live else self.binance_demo_rest_url,
+            "binance_ws_url": self.binance_live_ws_url if live else self.binance_demo_ws_url,
+            "binance_api_key": self.binance_live_api_key if live else self.binance_demo_api_key,
+            "binance_api_secret": self.binance_live_api_secret if live else self.binance_demo_api_secret,
+        }
+        for field_name, value in chosen.items():
+            if not getattr(self, field_name):
+                object.__setattr__(self, field_name, value)
+        return self
 
     @model_validator(mode="after")
     def _coerce_live_defaults(self) -> "Settings":

@@ -106,8 +106,8 @@ must set before `start`:
 | Variable | Why |
 |---|---|
 | `NEELDESK_ENV` | `demo`, `testnet` or `prod`. **Keep it on `demo` until you understand the risk.** |
-| `BINANCE_API_KEY` / `BINANCE_API_SECRET` | A **dedicated** futures key, withdrawals disabled, IP-whitelisted. |
-| `BINANCE_REST_URL` / `BINANCE_WS_URL` | Must match `NEELDESK_ENV`; the guard refuses a mismatch. |
+| `BINANCE_DEMO_API_KEY` / `_SECRET` and `BINANCE_LIVE_API_KEY` / `_SECRET` | Two keys, one per set. The LIVE one must be a **dedicated** futures key, withdrawals disabled, IP-whitelisted. |
+| `BINANCE_DEMO_*` / `BINANCE_LIVE_*` URLs | `NEELDESK_ENV=demo` uses the DEMO set, `prod` the LIVE set (see RUNBOOK, "Switching between demo and live endpoints"). `BINANCE_REST_URL` / `BINANCE_WS_URL` stay as optional overrides; the guard refuses any URL that does not match `NEELDESK_ENV`. |
 | `DATABASE_URL` | PostgreSQL 15+. `setup` will create the role and database if you supply admin credentials once. |
 | `OPENAI_API_KEY` / `OPENAI_BASE_URL` / `OPENAI_MODEL` | The agent team. `preflight` verifies the model and a strict-schema call. |
 | `DASHBOARD_ADMIN_PASSWORD` or `DASHBOARD_PASSWORD_HASH` | Dashboard login. The plaintext is hashed on first use; prefer the hash. |

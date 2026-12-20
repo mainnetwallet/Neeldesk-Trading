@@ -305,7 +305,7 @@ class Preflight:
                 status=CheckStatus.FAIL,
                 detail="; ".join(problems),
                 remediation=(
-                    "Point BINANCE_REST_URL / BINANCE_WS_URL at the endpoint that matches "
+                    "Point the BINANCE_DEMO_* / BINANCE_LIVE_* URLs (or BINANCE_REST_URL / BINANCE_WS_URL) at the endpoint that matches "
                     "NEELDESK_ENV, or set NEELDESK_ENV=prod deliberately for real money."
                 ),
                 data={"problems": problems},
@@ -383,7 +383,7 @@ class Preflight:
             return CheckResult(
                 check="config_integrity",
                 status=CheckStatus.FAIL,
-                detail="BINANCE_API_KEY is not set",
+                detail="No Binance API key is set for this environment (BINANCE_DEMO_API_KEY for demo, BINANCE_LIVE_API_KEY for prod)",
                 remediation="Put the API key and secret in .env (never in the database or UI).",
             )
         if not self.settings.binance_api_secret:

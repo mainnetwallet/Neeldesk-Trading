@@ -279,6 +279,10 @@ def _secret_candidates(settings: Settings) -> list[tuple[str, str]]:
     named: list[tuple[str, str]] = [
         ("BINANCE_API_KEY", settings.binance_api_key),
         ("BINANCE_API_SECRET", settings.binance_api_secret),
+        ("BINANCE_DEMO_API_KEY", settings.binance_demo_api_key),
+        ("BINANCE_DEMO_API_SECRET", settings.binance_demo_api_secret),
+        ("BINANCE_LIVE_API_KEY", settings.binance_live_api_key),
+        ("BINANCE_LIVE_API_SECRET", settings.binance_live_api_secret),
         ("OPENAI_API_KEY", settings.openai_api_key),
         ("TELEGRAM_BOT_TOKEN", settings.telegram_bot_token),
         ("SESSION_SECRET_KEY", settings.session_secret_key),

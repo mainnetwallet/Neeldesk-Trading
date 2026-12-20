@@ -224,6 +224,10 @@ def secret_values(settings: Settings) -> list[str]:
     candidates = [
         settings.binance_api_key,
         settings.binance_api_secret,
+        settings.binance_demo_api_key,
+        settings.binance_demo_api_secret,
+        settings.binance_live_api_key,
+        settings.binance_live_api_secret,
         settings.openai_api_key,
         settings.telegram_bot_token,
         settings.session_secret_key,
