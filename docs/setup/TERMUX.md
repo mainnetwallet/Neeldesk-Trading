@@ -57,9 +57,9 @@ uv python install 3.12
 
 ```bash
 cd ~
-git clone https://github.com/mainnetwallet/Neeldesk-Trading.git
-cd Neeldesk-Trading
-uv venv --python 3.12 .venv
+git clone https://github.com/mainnetwallet/Neeldesk-Trading.git || (cd Neeldesk-Trading && git pull)
+cd ~/Neeldesk-Trading
+uv venv --clear --python 3.12 .venv
 .venv/bin/python --version
 ```
 
@@ -68,6 +68,7 @@ The last line must print `Python 3.12.x`. `setup` reuses this `.venv`.
 ### 1f. Configure (nothing to edit)
 
 ```bash
+git pull
 cp .env.example .env
 ```
 
@@ -137,4 +138,6 @@ proot-distro login ubuntu -- bash -lc "cd ~/Neeldesk-Trading && git pull && ./ne
 | `another instance is running` | `./neeldesk.sh status`, then `./neeldesk.sh stop` |
 | `npm` runs out of memory during `setup` | Close other apps and run `./neeldesk.sh setup` again; it resumes |
 | Binance timestamp errors (`-1021`) | Turn on automatic date and time in Android settings |
+| `setup` asks `Admin password for PostgreSQL user 'postgres'` | Your `.env` is from an old clone and still points at PostgreSQL. Press `Ctrl+C`, then run `git pull`, `cp .env.example .env` and `./neeldesk.sh setup` again |
+| `uv venv`: `A virtual environment already exists` | Fine, it is already there. Use `uv venv --clear --python 3.12 .venv` to rebuild it |
 | Anything else | Run `./neeldesk.sh status` and see `RUNBOOK.md`, section 9 |

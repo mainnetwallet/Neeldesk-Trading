@@ -35,20 +35,21 @@ uv python install 3.12
 
 ```bash
 cd ~
-git clone https://github.com/mainnetwallet/Neeldesk-Trading.git
-cd Neeldesk-Trading
+git clone https://github.com/mainnetwallet/Neeldesk-Trading.git || (cd Neeldesk-Trading && git pull)
+cd ~/Neeldesk-Trading
 ```
 
 Only if you used the `uv` fallback above, also create the Python 3.12 environment now
 (`setup` reuses it):
 
 ```bash
-uv venv --python 3.12 .venv
+uv venv --clear --python 3.12 .venv
 ```
 
 ### 1c. Configure (nothing to edit)
 
 ```bash
+git pull
 cp .env.example .env
 chmod 600 .env
 ```
@@ -158,6 +159,8 @@ tmux new -As neeldesk 'cd ~/Neeldesk-Trading && ./neeldesk.sh start'
 | Dashboard shows `frontend_not_built` | `./neeldesk.sh setup` |
 | HTTP 451 from Binance | The VPS region is blocked; move to a supported region |
 | `-1021` timestamp errors | `sudo systemctl enable --now chrony` |
+| `setup` asks `Admin password for PostgreSQL user 'postgres'` | Your `.env` is from an old clone and still points at PostgreSQL. Press `Ctrl+C`, then run `git pull`, `cp .env.example .env` and `./neeldesk.sh setup` again |
+| `uv venv`: `A virtual environment already exists` | Fine, it is already there. Use `uv venv --clear --python 3.12 .venv` to rebuild it |
 | Anything else | `./neeldesk.sh status` and `RUNBOOK.md`, section 9 |
 
 Before any LIVE trade, complete the checklist in `RUNBOOK.md`, section 1.

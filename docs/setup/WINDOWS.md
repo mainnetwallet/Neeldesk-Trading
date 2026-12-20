@@ -41,10 +41,13 @@ git clone https://github.com/mainnetwallet/Neeldesk-Trading.git
 cd Neeldesk-Trading
 ```
 
+If the folder already exists, run `cd $HOME\Neeldesk-Trading; git pull` instead.
+
 ### 1c. Configure (nothing to edit)
 
 ```powershell
-Copy-Item .env.example .env
+git pull
+Copy-Item .env.example .env -Force
 ```
 
 `.env.example` is already set for testing: SQLite database, the AI router
@@ -112,4 +115,5 @@ powershell -ExecutionPolicy Bypass -File .\neeldesk.ps1 start
 | `another instance is running` | `.\neeldesk.ps1 status`, then `.\neeldesk.ps1 stop` |
 | Dashboard shows `frontend_not_built` | Run the `setup` command again |
 | Binance timestamp errors (`-1021`) | Settings, Time and language, Date and time: turn on "Set time automatically" and click "Sync now" |
+| `setup` asks `Admin password for PostgreSQL user 'postgres'` | Your `.env` is from an old clone and still points at PostgreSQL. Press `Ctrl+C`, then run `git pull`, `Copy-Item .env.example .env -Force` and the `setup` command again |
 | Anything else | Run `.\neeldesk.ps1 status` and see `RUNBOOK.md`, section 9 |
