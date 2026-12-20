@@ -877,6 +877,8 @@ class EngineRuntime:
             raise
         except Exception as exc:
             logger.warning("Candle backfill failed for %s %s: %s", symbol, timeframe, exc)
+            # Retry sooner than after a success: only the 15m history is kept live over WS.
+            self._backfilled_at[key] = time.monotonic() - 240
             return 0
         for row in rows:
             self.ingest_candle(

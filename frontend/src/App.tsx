@@ -380,6 +380,16 @@ export function App() {
           criticalAlerts={criticalAlerts}
         />
 
+        {state.statusError && !state.status ? (
+          <div
+            role="alert"
+            className="px-2 py-1 text-xs border-b border-line bg-panel text-ink"
+            data-testid="status-error"
+          >
+            Status unavailable: {state.statusError} (retrying every 5s)
+          </div>
+        ) : null}
+
         {toggleError ? (
           <div
             role="alert"
