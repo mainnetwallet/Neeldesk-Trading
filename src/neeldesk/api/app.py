@@ -498,7 +498,11 @@ def create_app(
             "pause_reason": state["pause"]["reason"],
             "feeds": serialize(feeds.snapshot()) if feeds is not None and hasattr(feeds, "snapshot") else {},
             "books": [await book_view(Book.PAPER), await book_view(Book.LIVE)],
-            "alerts": serialize(service("alerts").recent(20)) if service("alerts") else [],
+            "alerts": serialize(
+                await _maybe_await(service("alerts").recent(20))
+            )
+            if service("alerts")
+            else [],
             "ai": serialize(service("llm").stats()) if service("llm") else {},
         }
 
@@ -522,14 +526,10 @@ def create_app(
                 status_code=400,
                 detail={"error": "bad_book", "message": f"Unknown book {book_name!r}"},
             ) from None
-        executors = require_service("executors")
-        executor = executors.get(book)
-        if executor is None:
-            raise HTTPException(
-                status_code=503,
-                detail={"error": "service_unavailable", "message": f"The {book.value} book is not ready"},
-            )
-
+        # Evaluate the LIVE gate *before* looking for the executor, so the operator
+        # gets the actionable reason (which checks are failing) rather than a bare
+        # "not ready". A LIVE book with no executor is almost always blocked by
+        # ALLOW_LIVE or a missing preflight, and that is what the UI must explain.
         if book is Book.LIVE and body.enabled:
             require_reauth(request)
             gate = live_gate()
@@ -561,6 +561,22 @@ def create_app(
         elif book is Book.LIVE and not body.enabled:
             # Switching LIVE off keeps managing open positions and their stops.
             require_reauth(request)
+
+        executors = require_service("executors")
+        executor = executors.get(book)
+        if executor is None:
+            raise HTTPException(
+                status_code=503,
+                detail={
+                    "error": "service_unavailable",
+                    "message": (
+                        f"The {book.value} book is not available. Set BINANCE_API_KEY and "
+                        "BINANCE_API_SECRET so the exchange client can be created."
+                        if book is Book.LIVE
+                        else f"The {book.value} book is not ready."
+                    ),
+                },
+            )
 
         await executor.set_enabled(body.enabled, actor=session_of(request).user if session_of(request) else "operator")
         state["services"].setdefault("audit", []).append(
