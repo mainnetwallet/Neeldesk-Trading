@@ -6,6 +6,9 @@
 # Runtime state & locks
 .neeldesk.lock
 .neeldesk.runtime.json
+.neeldesk.kill_request.json
+.neeldesk.preflight.json
+.neeldesk.*.json
 logs/
 backups/
 data_cache/

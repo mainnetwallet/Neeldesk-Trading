@@ -406,42 +406,6 @@ def safe_database_url(url: str) -> str:
     return backup_service.redact_url(url)
 
 
-def register_sqlite_decimal_adapter() -> None:
-    """Make stdlib ``sqlite3`` accept :class:`~decimal.Decimal` parameters.
-
-    Why this exists
-    ---------------
-    :func:`neeldesk.db.migrations.ensure_seed_rows` inserts seed rows through
-    SQLAlchemy ``text()`` statements and passes ``Decimal`` values directly as
-    bind parameters.  SQLAlchemy's ``Numeric`` type decorates *ORM/typed* binds,
-    but a raw ``text()`` bind is handed to the DBAPI untouched.  ``psycopg``
-    adapts ``Decimal`` natively; the stdlib ``sqlite3`` driver does not and
-    raises ``sqlite3.ProgrammingError: Error binding parameter ...``.
-
-    SQLite's *dynamic typing* stores the bound string in a ``NUMERIC`` column as
-    an integer or real, which SQLAlchemy converts back to ``Decimal`` on read, so
-    round-tripping is preserved.  The adapter is registered process-wide and is
-    idempotent.  It is applied by every CLI command that runs migrations/seed
-    rows, so SQLite local operation works end to end.
-
-    ``psycopg`` is untouched: the adapter only affects the stdlib ``sqlite3``
-    module's default connection factory.
-    """
-    import decimal
-    import sqlite3 as _sqlite3
-
-    try:
-        _sqlite3.register_adapter(decimal.Decimal, str)
-    except Exception:  # pragma: no cover - defensive
-        return
-    try:
-        from sqlalchemy.dialects import sqlite as _sqlalchemy_sqlite
-
-        _sqlalchemy_sqlite.base.SQLiteDialect_pysqlite.colspecs  # noqa: B018 - presence check
-    except Exception:  # pragma: no cover - defensive
-        pass
-
-
 # --------------------------------------------------------------------------
 # Database helpers shared by migrate/status/backup/restore
 # --------------------------------------------------------------------------
@@ -451,9 +415,6 @@ async def _run_migrations(settings, *, console: Console | None = None):
     """Migrations + seed rows on the configured database.  Idempotent."""
     from neeldesk.db.migrations import ensure_seed_rows, run_migrations
 
-    register_sqlite_decimal_adapter()
-    # make_probe_engine is used deliberately: it is the only engine factory here
-    # that can actually connect to PostgreSQL (see its docstring).
     engine = make_probe_engine(settings)
     try:
         result = await run_migrations(engine)
@@ -463,45 +424,19 @@ async def _run_migrations(settings, *, console: Console | None = None):
         await engine.dispose()
 
 
-#: psycopg (v3) rejects the asyncpg-style ``server_settings`` connect argument.
-#: ``neeldesk.db.create_engine`` passes it for PostgreSQL, which makes *every*
-#: connection fail with ``invalid connection option "server_settings"``. The CLI
-#: builds its short-lived probe engines itself and omits that key, so the
-#: PostgreSQL path works today. Reported upstream; simplify once create_engine is
-#: fixed.
-_UNSUPPORTED_PSYCOPG_CONNECT_ARGS = frozenset({"server_settings"})
-
-
 def make_probe_engine(settings):
-    """Build a short-lived engine for read-only probes (caller disposes it).
+    """Build a short-lived engine for read-only probes (the caller disposes it).
 
-    Deliberately does not delegate to ``neeldesk.db.create_engine`` for
-    PostgreSQL: that factory currently passes an asyncpg-only ``server_settings``
-    connect argument that psycopg v3 rejects, and its ``pool=False`` mode combines
-    ``NullPool`` with ``pool_size`` (also rejected by SQLAlchemy). SQLite keeps
-    using the shared factory so the pragmas registered there still apply.
+    ``pool=False`` selects SQLAlchemy's ``NullPool``, which is right for a probe
+    that opens one connection and exits: no pooled connections are left behind.
+    Both defects this helper previously worked around (psycopg rejecting an
+    asyncpg-only ``server_settings`` argument, and ``NullPool`` being given pool
+    sizing) are fixed in :func:`neeldesk.db.create_engine`, so this now simply
+    delegates to it.
     """
-    from sqlalchemy.ext.asyncio import create_async_engine
+    from neeldesk.db import create_engine
 
-    from neeldesk.db import create_engine, is_sqlite, normalize_url
-
-    target = normalize_url(settings.database_url)
-    if is_sqlite(target):
-        return create_engine(settings)
-
-    connect_args: dict[str, Any] = {"application_name": "neeldesk"}
-    for key in _UNSUPPORTED_PSYCOPG_CONNECT_ARGS:
-        connect_args.pop(key, None)
-    return create_async_engine(
-        target,
-        echo=settings.database_echo,
-        future=True,
-        pool_size=5,
-        max_overflow=2,
-        pool_pre_ping=True,
-        pool_recycle=1800,
-        connect_args=connect_args,
-    )
+    return create_engine(settings, pool=False)
 
 
 async def probe_database_info(settings):
@@ -1563,7 +1498,6 @@ async def _start_async(args: argparse.Namespace, console: Console, root: Path) -
     if args.log_level:
         object.__setattr__(settings, "log_level", args.log_level.upper())
 
-    register_sqlite_decimal_adapter()
     setup_logging(settings, console=True)
     logger.info("starting %s env=%s", CODE_VERSION, settings.neeldesk_env.value)
 
@@ -1573,7 +1507,6 @@ async def _start_async(args: argparse.Namespace, console: Console, root: Path) -
 
     backend = database_kind(settings.database_url)
     console.info(f"Database backend: {backend} ({safe_database_url(settings.database_url)})")
-    # make_probe_engine is the project's only working PostgreSQL factory today.
     engine = make_probe_engine(settings)
     try:
         console.step("Waiting for the database")
@@ -2432,7 +2365,6 @@ def cmd_migrate(args: argparse.Namespace, console: Console) -> int:
     console.heading("NEELDESK migrate")
     settings = load_settings(console=console)
     settings = apply_database_url_override(settings, database_url_override(args))
-    register_sqlite_decimal_adapter()
     backend = database_kind(settings.database_url)
     console.info(f"Backend: {backend} ({safe_database_url(settings.database_url)})")
     try:
@@ -2492,7 +2424,6 @@ def cmd_backup(args: argparse.Namespace, console: Console) -> int:
     console.heading("NEELDESK backup")
     settings = load_settings(console=console)
     settings = apply_database_url_override(settings, database_url_override(args))
-    register_sqlite_decimal_adapter()
     out_dir = Path(args.out_dir) if args.out_dir else None
     console.info(
         f"Backend {database_kind(settings.database_url)} → "
@@ -2537,7 +2468,6 @@ def cmd_restore(args: argparse.Namespace, console: Console) -> int:
     console.heading("NEELDESK restore")
     settings = load_settings(console=console)
     settings = apply_database_url_override(settings, database_url_override(args))
-    register_sqlite_decimal_adapter()
 
     path = Path(args.path) if args.path else None
     if path is None:
@@ -2840,7 +2770,19 @@ def cmd_kill(args: argparse.Namespace, console: Console) -> int:
             if args.json:
                 emit_json({"ok": True, "path": "control_endpoint", "scope": scope, "detail": detail})
             return EXIT_OK
-        console.warn(f"The running app did not accept the kill request ({detail}).")
+        # The running app currently exposes the kill switch only through the
+        # authenticated dashboard route (POST /api/kill-switch, which needs a
+        # signed session cookie plus a fresh re-auth). The runtime token unlocks
+        # the local control endpoint for `stop` but not for the kill switch, so a
+        # 404/403 here is expected rather than a failure of the request itself.
+        if "404" in detail or "Not Found" in detail:
+            console.warn(
+                "The running app has no local-control kill endpoint; its kill switch "
+                "is available at POST /api/kill-switch in the dashboard (signed-in "
+                "session + re-auth), or by using the persisted request below."
+            )
+        else:
+            console.warn(f"The running app did not accept the kill request ({detail}).")
 
     # Fallback: persist a request the engine picks up on its next start.
     request = {
@@ -3192,5 +3134,4 @@ __all__ = [
     "Console",
     "build_parser",
     "main",
-    "register_sqlite_decimal_adapter",
 ]

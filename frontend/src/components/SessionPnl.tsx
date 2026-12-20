@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AreaSeries, LineSeries, createChart, type IChartApi, type ISeriesApi, type UTCTimestamp } from 'lightweight-charts';
 import type { Book, PerformanceResponse } from '../types';
 import { SAMPLE_SIZE_FLOOR, formatFixed, formatInt, formatR, formatRatio } from '../lib/decimal';
@@ -57,13 +57,13 @@ export function SessionPnl({
   profitFactor,
   expectancyR,
 }: SessionPnlProps) {
-  const containerRef = useRef<HTMLDivElement>(null);
+  // Callback ref in state: the Panel renders children only once it leaves `loading`.
+  const [container, setContainer] = useState<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const areaRef = useRef<ISeriesApi<'Area'> | null>(null);
   const lineRef = useRef<ISeriesApi<'Line'> | null>(null);
 
   useEffect(() => {
-    const container = containerRef.current;
     if (!container) return;
     const chart = createChart(container, {
       autoSize: true,
@@ -105,7 +105,7 @@ export function SessionPnl({
       lineRef.current = null;
       chart.remove();
     };
-  }, []);
+  }, [container]);
 
   useEffect(() => {
     const area = areaRef.current;
@@ -129,7 +129,7 @@ export function SessionPnl({
     line?.setData(other);
 
     if (ownPoints.length > 0) chart.timeScale().fitContent();
-  }, [equityCurve, perf, book]);
+  }, [equityCurve, perf, book, container]);
 
   const trades = perf?.books.find((b) => b.book === book)?.trades ?? closedTrades;
   const ok = sampleSizeOk ?? (trades !== null && trades !== undefined ? trades >= SAMPLE_SIZE_FLOOR : false);
@@ -209,7 +209,7 @@ export function SessionPnl({
 
       {/* Intraday equity curve. */}
       <div className="flex-1 min-h-0 relative" data-testid="session-equity-chart">
-        <div ref={containerRef} className="absolute inset-0" />
+        <div ref={setContainer} className="absolute inset-0" />
         {equityCurve.length === 0 ? (
           <div className="state-block">No intraday equity points</div>
         ) : null}

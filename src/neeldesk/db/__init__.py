@@ -73,6 +73,60 @@ def is_sqlite(url: str) -> bool:
     return make_url(normalize_url(url)).get_backend_name().startswith("sqlite")
 
 
+_sqlite_adapters_registered = False
+
+
+def register_sqlite_adapters() -> None:
+    """Teach the stdlib ``sqlite3`` module to bind :class:`Decimal` values.
+
+    SQLAlchemy's ORM path binds parameters through its own ``Numeric`` type, but
+    **raw** ``text()`` statements hand the value straight to ``sqlite3``, which
+    raises ``Error binding parameter N: type 'decimal.Decimal' is not supported``.
+    That broke ``ensure_seed_rows`` on SQLite and with it every fresh local start.
+
+    Registering a global adapter is the documented, portable fix and is a no-op
+    on PostgreSQL, whose drivers handle ``Decimal`` natively.  Decimals are bound
+    as their exact string form so no precision is lost — never as a float.
+
+    Idempotent: registering the adapter twice would be harmless but noisy, so a
+    module flag guards it.
+    """
+    global _sqlite_adapters_registered
+    if _sqlite_adapters_registered:
+        return
+    import sqlite3
+    from decimal import Decimal
+
+    sqlite3.register_adapter(Decimal, lambda value: str(value))
+    _sqlite_adapters_registered = True
+
+
+def _connect_args_for(target: str) -> dict[str, Any]:
+    """Driver-specific connect args.
+
+    ``psycopg`` v3 and ``asyncpg`` disagree about how the server-side
+    ``application_name`` is expressed, and passing the wrong spelling makes the
+    driver reject *every* connection.  Keeping the choice in one function means
+    the two drivers cannot drift apart again.
+
+    Accepts either a full SQLAlchemy URL (``postgresql+psycopg://...``) or a bare
+    driver-qualified backend name (``postgresql+psycopg``), because both forms
+    are useful: the engine passes a URL, and tests want to probe the choice
+    without inventing credentials.
+    """
+    if "://" in target:
+        backend = make_url(normalize_url(target)).get_backend_name()
+    else:
+        backend = target.split("+", 1)[0] if "+" not in target else target
+        # ``postgresql+psycopg`` -> the driver name is the part after ``+``.
+        backend = target.replace("postgresql+", "").replace("postgres+", "")
+    if backend.startswith("psycopg"):
+        return {"application_name": "neeldesk"}
+    if backend.startswith("asyncpg"):
+        return {"server_settings": {"application_name": "neeldesk"}}
+    return {}
+
+
 def create_engine(settings: Settings, *, url: str | None = None, pool: bool = True) -> AsyncEngine:
     """Create the async engine for the configured (or supplied) database."""
     target = normalize_url(url or settings.database_url)
@@ -83,18 +137,34 @@ def create_engine(settings: Settings, *, url: str | None = None, pool: bool = Tr
             # A single writer keeps SQLite's locking predictable in tests.
             engine_kwargs["poolclass"] = NullPool
     else:
-        engine_kwargs.update(
-            pool_size=10,
-            max_overflow=10,
-            pool_pre_ping=True,
-            pool_recycle=1800,
-            connect_args={"application_name": "neeldesk", "server_settings": {}},
-        )
-        if not pool:  # pragma: no cover - used by short-lived CLI probes
+        # ``psycopg`` v3 (the default driver) does not accept ``server_settings``
+        # — that is an asyncpg-only connect option.  Only the options both
+        # drivers understand are passed, and ``application_name`` is set through
+        # ``psycopg``'s own keyword:
+        #
+        #   * setting ``server_settings`` here raised
+        #     ``invalid connection option "server_settings"`` and broke *every*
+        #     PostgreSQL connection;
+        #   * passing ``pool_size`` together with ``poolclass=NullPool`` raised
+        #     because ``NullPool`` takes no sizing arguments.
+        #
+        # Both were found by the CLI/backup verification pass.
+        engine_kwargs["connect_args"] = _connect_args_for(target)
+        if pool:
+            engine_kwargs.update(
+                pool_size=10,
+                max_overflow=10,
+                pool_pre_ping=True,
+                pool_recycle=1800,
+            )
+        else:  # pragma: no cover - used by short-lived CLI probes
+            # NullPool takes no sizing arguments, so nothing above is passed.
             engine_kwargs["poolclass"] = NullPool
     engine = create_async_engine(target, **engine_kwargs)
 
     if is_sqlite(target):
+        register_sqlite_adapters()
+
         @event.listens_for(engine.sync_engine, "connect")
         def _sqlite_pragmas(dbapi_conn: Any, _record: Any) -> None:  # pragma: no cover
             cursor = dbapi_conn.cursor()
@@ -176,6 +246,8 @@ async def wait_for_database(engine: AsyncEngine, timeout: float = 30.0) -> None:
 __all__ = [
     "DatabaseInfo",
     "create_engine",
+    "_connect_args_for",
+    "register_sqlite_adapters",
     "is_postgres",
     "is_sqlite",
     "normalize_url",

@@ -490,9 +490,12 @@
     min-height: 0;
     min-width: 0;
     height: 100%;
-    /* Columns: chart+depth+tape | matrix+exec+positions | session PnL. */
-    grid-template-columns: minmax(0, 1.05fr) minmax(0, 1.15fr) minmax(0, 0.92fr);
-    grid-template-rows: auto minmax(0, 1.28fr) minmax(0, 0.86fr) minmax(0, 0.82fr);
+    /* Columns: chart+depth+tape+session | execution feed | matrix+positions. */
+    grid-template-columns: minmax(0, 1.06fr) minmax(0, 1fr) minmax(0, 1.02fr);
+    /* FIVE rows: the strip (auto) plus four weighted rows. The row count must match the
+       number of `grid-template-areas` rows, otherwise the trailing row is implicitly sized
+       and the Session panel collapses. */
+    grid-template-rows: auto minmax(0, 1.24fr) minmax(0, 0.78fr) minmax(0, 0.78fr) minmax(0, 0.9fr);
     grid-template-areas:
       'strip strip strip'
       'chart chart matrix'

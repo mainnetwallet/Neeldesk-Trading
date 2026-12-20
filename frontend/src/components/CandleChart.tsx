@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CandlestickSeries,
   LineSeries,
@@ -84,7 +84,10 @@ export function CandleChart({
   onTimeframeChange,
   heightClass = 'h-full',
 }: CandleChartProps) {
-  const containerRef = useRef<HTMLDivElement>(null);
+  // The chart host is a callback ref held in state: the Panel only renders children once
+  // it leaves the `loading` state, so a plain `useRef` would still be null when the
+  // creation effect first ran and the chart would never be created.
+  const [container, setContainer] = useState<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const candleRef = useRef<ISeriesApi<'Candlestick'> | null>(null);
   const ema20Ref = useRef<ISeriesApi<'Line'> | null>(null);
@@ -93,9 +96,8 @@ export function CandleChart({
   const markersRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null);
   const priceLinesRef = useRef<IPriceLine[]>([]);
 
-  // Create the chart once; every data change updates series in place.
+  // Create the chart once the host exists; every data change updates series in place.
   useEffect(() => {
-    const container = containerRef.current;
     if (!container) return;
 
     const chart = createChart(container, {
@@ -158,7 +160,7 @@ export function CandleChart({
       vwapRef.current = null;
       chart.remove();
     };
-  }, []);
+  }, [container]);
 
   // Push data whenever the payload changes.
   useEffect(() => {
@@ -274,7 +276,7 @@ export function CandleChart({
     }
 
     chart.timeScale().fitContent();
-  }, [data]);
+  }, [data, container]);
 
   const regime = liveRegime ?? data?.regime ?? null;
   const lastCandle = data?.candles.length ? data.candles[data.candles.length - 1] : null;
@@ -348,7 +350,7 @@ export function CandleChart({
       </div>
       {/* The chart container must never dictate the page width: `min-w-0` lets the
           lightweight-charts canvas shrink to its flex/grid cell on narrow screens. */}
-      <div ref={containerRef} className={`${heightClass} min-h-0 w-full min-w-0 overflow-hidden`} data-testid="chart-canvas" />
+      <div ref={setContainer} className={`${heightClass} min-h-0 w-full min-w-0 overflow-hidden`} data-testid="chart-canvas" />
     </Panel>
   );
 }

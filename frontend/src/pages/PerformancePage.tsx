@@ -3,7 +3,7 @@ import { AreaSeries, LineSeries, createChart, type IChartApi, type ISeriesApi, t
 import { api, errorMessage } from '../api/client';
 import type { PerfBucket, PerformanceResponse, PerfWindow } from '../types';
 import { SAMPLE_SIZE_FLOOR, formatFixed, formatInt, formatRatio } from '../lib/decimal';
-import { EmptyState, ErrorState, LoadingState, Metric, Panel, Sparkline, Tag, signedClassNumber } from '../components/primitives';
+import { EmptyState, ErrorState, LoadingState, Panel, Sparkline, Tag, signedClassNumber } from '../components/primitives';
 
 type State = 'loading' | 'ready' | 'empty' | 'error';
 
@@ -336,13 +336,12 @@ function BucketTable({
 }
 
 function EquityChart({ data }: { data: PerformanceResponse }) {
-  const ref = useRef<HTMLDivElement>(null);
+  const [container, setContainer] = useState<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const aiRef = useRef<ISeriesApi<'Area'> | null>(null);
   const otherRef = useRef<ISeriesApi<'Line'> | null>(null);
 
   useEffect(() => {
-    const container = ref.current;
     if (!container) return;
     const chart = createChart(container, {
       autoSize: true,
@@ -379,7 +378,7 @@ function EquityChart({ data }: { data: PerformanceResponse }) {
       otherRef.current = null;
       chart.remove();
     };
-  }, []);
+  }, [container]);
 
   useEffect(() => {
     const points = data.series.equity;
@@ -394,25 +393,24 @@ function EquityChart({ data }: { data: PerformanceResponse }) {
     aiRef.current.setData(map(primary));
     otherRef.current?.setData(map(secondary));
     if (primary.length > 0) chartRef.current.timeScale().fitContent();
-  }, [data]);
+  }, [data, container]);
 
   return (
     <div className="border border-line" data-testid="equity-chart">
       <h3 className="label m-0 px-2 py-1 border-b border-line">
         Equity · PAPER (solid) vs shadow/other (dashed)
       </h3>
-      <div ref={ref} style={{ height: 190 }} />
+      <div ref={setContainer} style={{ height: 190 }} />
     </div>
   );
 }
 
 function DrawdownChart({ data }: { data: PerformanceResponse }) {
-  const ref = useRef<HTMLDivElement>(null);
+  const [container, setContainer] = useState<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const seriesRef = useRef<ISeriesApi<'Area'> | null>(null);
 
   useEffect(() => {
-    const container = ref.current;
     if (!container) return;
     const chart = createChart(container, {
       autoSize: true,
@@ -434,7 +432,6 @@ function DrawdownChart({ data }: { data: PerformanceResponse }) {
       bottomColor: 'rgba(239,83,80,0.28)',
       lineWidth: 1,
       priceLineVisible: false,
-      invertFilledArea: false,
     });
     chartRef.current = chart;
     return () => {
@@ -442,7 +439,7 @@ function DrawdownChart({ data }: { data: PerformanceResponse }) {
       seriesRef.current = null;
       chart.remove();
     };
-  }, []);
+  }, [container]);
 
   useEffect(() => {
     if (!seriesRef.current || !chartRef.current) return;
@@ -452,7 +449,7 @@ function DrawdownChart({ data }: { data: PerformanceResponse }) {
       .sort((a, b) => a.time - b.time);
     seriesRef.current.setData(points);
     if (points.length > 0) chartRef.current.timeScale().fitContent();
-  }, [data]);
+  }, [data, container]);
 
   const worst = useMemo(
     () => (data.series.drawdown.length ? Math.min(...data.series.drawdown.map((p) => p.value)) : null),
@@ -471,19 +468,7 @@ function DrawdownChart({ data }: { data: PerformanceResponse }) {
           ariaLabel="recent drawdown"
         />
       </h3>
-      <div ref={ref} style={{ height: 190 }} />
-    </div>
-  );
-}
-
-export function PerformanceMetricRow({ data }: { data: PerformanceResponse }) {
-  const first = data.books[0];
-  return (
-    <div className="grid grid-cols-4 gap-2">
-      <Metric label="trades">{first ? formatInt(first.trades) : 'n/a'}</Metric>
-      <Metric label="sample">{first?.sample_size_ok ? 'ok' : `below ${SAMPLE_SIZE_FLOOR}`}</Metric>
-      <Metric label="win rate">{first?.win_rate === null || !first?.sample_size_ok ? 'n/a' : formatRatio(first.win_rate * 100, 1)}</Metric>
-      <Metric label="expectancy">{first?.expectancy_r === null || !first?.sample_size_ok ? 'n/a' : `${formatRatio(first.expectancy_r, 2)}R`}</Metric>
+      <div ref={setContainer} style={{ height: 190 }} />
     </div>
   );
 }

@@ -231,7 +231,26 @@ class MeetingRunner:
     # ------------------------------------------------------------------
 
     async def _run_stages(self, request: MeetingRequest, outcome: MeetingOutcome) -> None:
-        timeout = max(5.0, (request.deadline_at - datetime.now(tz=UTC)).total_seconds())
+        # Deadline handling (spec section 5): a meeting that misses its deadline
+        # produces no plan.  A deadline that has *already* passed is therefore an
+        # immediate timeout — it must never be clamped to a small positive value
+        # and allowed to run, because the resulting plan would be based on a
+        # trigger that fired before the meeting even started.
+        remaining = (request.deadline_at - datetime.now(tz=UTC)).total_seconds()
+        if remaining <= 0:
+            outcome.status = MeetingStatus.TIMED_OUT
+            outcome.reason = (
+                "the meeting deadline had already passed before it started; no plan is produced"
+            )
+            self._add(
+                outcome,
+                "code",
+                MeetingPhase.REPORTS,
+                0,
+                "deadline already passed at start; the meeting produced no plan",
+            )
+            return
+        timeout = remaining
 
         async def stages() -> None:
             # -- Stage 1: independent reports ---------------------------
@@ -285,7 +304,13 @@ class MeetingRunner:
             # -- Stage 5: pre-mortem with one revision ------------------
             approved = await self._stage_premortem(request, outcome, plan)
             if not approved:
-                outcome.status = MeetingStatus.REJECTED
+                # ``_stage_premortem`` already sets the specific status: FAILED
+                # when the Critic never responded, REJECTED when it vetoed or when
+                # deterministic validation refused the plan.  Only fall back to
+                # REJECTED if nothing more specific was recorded, so an operator
+                # can tell "the desk said no" from "the desk could not decide".
+                if outcome.status is MeetingStatus.RUNNING:
+                    outcome.status = MeetingStatus.REJECTED
                 outcome.plan = None
                 return
             outcome.plan = plan
@@ -576,10 +601,17 @@ class MeetingRunner:
                 )
 
         # Fail closed: a missing voter means no trade (spec section 7.1).
-        if len(votes) < self.min_voters:
+        #
+        # This is stricter than "the quorum was reached with whoever replied".
+        # All four voters must *respond*; the 3-of-4 rule then governs agreement
+        # among them.  Allowing three replies to constitute a quorum would let an
+        # unreachable analyst silently become an abstention, which is exactly the
+        # failure mode the spec closes off.
+        missing = [role for role in VOTING_ROLES if role not in {v.role for v in votes}]
+        if missing:
             outcome.status = MeetingStatus.FAILED
             outcome.reason = (
-                f"only {len(votes)} of {len(VOTING_ROLES)} voters returned a vote; "
+                f"voter(s) {', '.join(missing)} returned no vote; "
                 "a missing voter means no new plan"
             )
             return None, None
@@ -709,11 +741,17 @@ class MeetingRunner:
                 )
             except Exception as exc:
                 outcome.status = MeetingStatus.FAILED
-                outcome.reason = f"the Critic did not respond: {exc}"
+                outcome.reason = (
+                    f"the Critic did not respond, which means there is no pre-mortem and "
+                    f"therefore no plan: {exc}"
+                )
                 return False
             if not isinstance(review, CriticReview):
                 outcome.status = MeetingStatus.FAILED
-                outcome.reason = "the Critic returned no verdict"
+                outcome.reason = (
+                    "the Critic returned no verdict, which means there is no pre-mortem and "
+                    "therefore no plan"
+                )
                 return False
 
             outcome.critic_verdict = review.verdict

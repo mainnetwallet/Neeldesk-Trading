@@ -22,6 +22,13 @@ test.describe('mobile layout @390px', () => {
     'panel-tape',
   ] as const;
 
+  test('the viewport really is 390px wide (no desktop media query leaking in)', async ({ page }) => {
+    await gotoMock(page, { scenario: 'ok' });
+    await waitForDesk(page);
+    const viewport = await page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight }));
+    expect(viewport.width).toBe(390);
+  });
+
   test('panels stack in a single reordered column', async ({ page }) => {
     await gotoMock(page, { scenario: 'ok' });
     await waitForDesk(page);
@@ -41,12 +48,16 @@ test.describe('mobile layout @390px', () => {
       ).toBeGreaterThanOrEqual(previous.y + previous.height - 1);
     }
 
-    // A single column: no two panels may overlap horizontally at the same y.
+    // A single column: every panel starts at the same left edge.
     for (let i = 1; i < boxes.length; i++) {
       expect(Math.round(boxes[i].x), `${boxes[i].testId} should start at the same left edge`).toBe(
         Math.round(boxes[0].x),
       );
     }
+
+    // …and each one is as wide as the column, so nothing sits side by side.
+    const widths = boxes.map((b) => b.width);
+    expect(Math.max(...widths) - Math.min(...widths), 'all panels should share one column width').toBeLessThanOrEqual(2);
 
     // Every panel spans the viewport width (minus a small gutter).
     for (const box of boxes) {
