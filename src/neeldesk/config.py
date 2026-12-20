@@ -205,7 +205,9 @@ class Settings(BaseSettings):
 
     # -- 5. Database -------------------------------------------------------
     database_url: str = Field(
-        default="postgresql+psycopg://neeldesk:neeldesk@127.0.0.1:5432/neeldesk",
+        # Local-development default only. It points at 127.0.0.1 and the password is a
+        # deliberate placeholder; production MUST set DATABASE_URL in .env.
+        default="postgresql+psycopg://neeldesk:CHANGE_ME_LOCAL_ONLY@127.0.0.1:5432/neeldesk",
         alias="DATABASE_URL",
     )
     test_database_url: str = Field(

@@ -24,7 +24,8 @@ from neeldesk.db import create_engine
 from neeldesk.db.migrations import ensure_seed_rows, run_migrations
 from neeldesk.engine.app import EngineRuntime, get_active_runtime, set_active_runtime
 
-PASSWORD = "SI_SECRET_PASSWORD_RT9WQ2ZK"
+# Test-only fixture credential. It authenticates nothing outside this process.
+PASSWORD = "test-only-password-not-a-real-secret"
 
 
 @pytest.fixture()
