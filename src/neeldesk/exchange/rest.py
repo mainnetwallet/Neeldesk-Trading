@@ -191,6 +191,8 @@ ERR_INVALID_LISTEN_KEY: Final[int] = -1125
 
 #: HTTP status returned when the caller's region is restricted.
 HTTP_REGION_BLOCKED: Final[int] = 451
+#: After this many transport failures in a row, log one hint on how to test the route.
+TRANSPORT_HINT_AFTER: Final[int] = 8
 
 #: Statuses that mean "the request never reached the matching engine cleanly".
 RETRYABLE_STATUS: Final[frozenset[int]] = frozenset({500, 502, 503, 504, 520, 522, 524})
@@ -496,6 +498,8 @@ class BinanceFuturesRest:
         self._api_key = settings.binance_api_key
         self._secret = settings.binance_api_secret
         self._recv_window = int(settings.binance_recv_window)
+        #: Transport failures in a row (reset by any HTTP answer); drives the one-off hint below.
+        self._consecutive_transport_failures = 0
 
         self._time_offset_ms = 0
         self._closed = False
@@ -670,11 +674,28 @@ class BinanceFuturesRest:
                     path,
                     exc,
                 )
+                self._consecutive_transport_failures += 1
+                if (
+                    self._consecutive_transport_failures == TRANSPORT_HINT_AFTER
+                    or self._consecutive_transport_failures % (TRANSPORT_HINT_AFTER * 10) == 0
+                ):
+                    logger.warning(
+                        "%s has not answered %d requests in a row (%s). If the WebSocket data is "
+                        "flowing but REST is not, the path to this host is the problem, not "
+                        "NEELDESK: from this same machine run `curl -m 10 -v %s/fapi/v1/time`. "
+                        "If that also hangs, check VPN/proxy, DNS, an IPv6 route that does not "
+                        "work, the firewall, or whether your network blocks the host.",
+                        self._base_url,
+                        self._consecutive_transport_failures,
+                        type(exc).__name__,
+                        self._base_url,
+                    )
                 if attempt >= self.max_attempts:
                     raise last_error from exc
                 await self._sleep(self._backoff_delay(attempt))
                 continue
 
+            self._consecutive_transport_failures = 0
             self._track_headers(dict(response.headers))
             status = response.status_code
 

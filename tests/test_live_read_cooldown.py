@@ -76,3 +76,28 @@ async def test_concurrent_pollers_share_one_probe():
     assert all(isinstance(r, BinanceNetworkError) for r in results)
     assert rest.calls == 1  # not six retrying requests
     assert live.reads_paused
+
+
+@pytest.mark.asyncio
+async def test_a_rejected_key_backs_off_far_longer_than_a_network_blip():
+    """-2014/-2015/-1022 cannot fix themselves: do not re-ask Binance every minute."""
+    from neeldesk.exchange.rest import BinanceAPIError
+
+    network = _executor(_DeadRest())
+    network.note_read_failure(BinanceNetworkError("ConnectTimeout"))
+    bad_key = _executor(_DeadRest())
+    bad_key.note_read_failure(BinanceAPIError(-2014, "API-key format invalid.", status_code=401))
+
+    import time
+
+    now = time.monotonic()
+    assert network._read_paused_until - now <= live_module.LIVE_READ_COOLDOWN_SECONDS + 1
+    assert bad_key._read_paused_until - now > live_module.LIVE_READ_COOLDOWN_SECONDS * 5
+    assert live_module.LIVE_CREDENTIAL_COOLDOWN_SECONDS == 600.0
+    # An unrelated API error (bad parameter) is not a credential problem.
+    assert not live_module.is_credential_error(BinanceAPIError(-1121, "Invalid symbol."))
+    for code in (-2014, -2015, -1022):
+        assert live_module.is_credential_error(BinanceAPIError(code, "x"))
+
+    await bad_key.set_enabled(True)  # switching the book always re-checks at once
+    assert not bad_key.reads_paused

@@ -54,6 +54,11 @@ from neeldesk.money import ZERO, to_decimal
 
 logger = logging.getLogger("neeldesk.engine.runtime")
 
+#: A scanner meeting needs at least this many finished 15m candles to have anything to analyse.
+SCANNER_MIN_CLOSED_BARS_15M = 1
+#: The same "book unavailable" warning is logged at most this often.
+UNAVAILABLE_LOG_INTERVAL_SECONDS = 300.0
+
 #: A symbol's derivatives snapshot is reused for this long, so back-to-back meetings and
 #: the analysts' repeated calls do not hammer the public REST endpoints.
 _DERIVATIVES_TTL_SECONDS = 60.0
@@ -169,6 +174,8 @@ class EngineRuntime:
         self._backfilled_at: dict[tuple[str, str], float] = {}
         #: Scanner state: last meeting start per symbol and the running meeting tasks.
         self._last_scan_meeting: dict[str, float] = {}
+        #: Last time each "book unavailable" warning was logged (see _log_book_unavailable).
+        self._unavailable_logged: dict[tuple[str, str, str], float] = {}
         self._meeting_tasks: set[asyncio.Task[None]] = set()
         #: Highest leverage the exchange bracket allows, per symbol.
         self._bracket_max: dict[str, int] = {}
@@ -282,6 +289,18 @@ class EngineRuntime:
                 "set. PAPER is unaffected and will run normally."
             )
             return
+        key = self.settings.binance_api_key
+        if len(key) != 64 or not key.isalnum():
+            # Never log the key itself, only its shape.  Binance's own documentation shows
+            # 64-character alphanumeric API keys; a truncated, padded or mistyped key is
+            # answered with -2014 "API-key format invalid" on every signed call.
+            logger.warning(
+                "BINANCE_API_KEY is %d characters%s; keys in Binance's documentation are 64 "
+                "alphanumeric characters. A truncated or mistyped key is answered with -2014 "
+                "'API-key format invalid'. Re-copy the whole key into .env.",
+                len(key),
+                "" if key.isalnum() else " and contains non-alphanumeric characters",
+            )
         try:
             self.rest = BinanceFuturesRest(self.settings)
         except Exception as exc:
@@ -702,6 +721,25 @@ class EngineRuntime:
     def _bars_for(self, symbol: str, timeframe: str) -> list[Any]:
         """In-memory candle history for a symbol and timeframe."""
         return list(self._candles.get((symbol, timeframe), []))
+
+    def _closed_bar_count(self, symbol: str, timeframe: str) -> int:
+        """Number of finished candles (the still-forming bar of a live stream does not count)."""
+        return sum(1 for bar in self._candles.get((symbol, timeframe), []) if getattr(bar, "closed", True))
+
+    def _log_book_unavailable(self, what: str, book: Book, exc: BaseException) -> None:
+        """Warn that a book was skipped, but at most once per 5 minutes per distinct error.
+
+        A LIVE book with a rejected key or no route to the exchange fails on every poll; the
+        same warning every few seconds buries the lines that matter.
+        """
+        key = (what, book.value, str(exc))
+        now = time.monotonic()
+        last = self._unavailable_logged.get(key)
+        if last is not None and now - last < UNAVAILABLE_LOG_INTERVAL_SECONDS:
+            logger.debug("%s: skipping the %s book, exchange unavailable: %s", what, book.value, exc)
+            return
+        self._unavailable_logged[key] = now
+        logger.warning("%s: skipping the %s book, exchange unavailable: %s", what, book.value, exc)
 
     async def _start_meeting(self, signal: Any, _plan: Any) -> None:
         """Start a trade meeting for a detected setup, respecting the deadline."""
@@ -1271,6 +1309,17 @@ class EngineRuntime:
         try:
             if len(self._bars_for(symbol, "15m")) < 30:
                 await self._backfill_candles(symbol, "15m")
+            if self._closed_bar_count(symbol, "15m") < SCANNER_MIN_CLOSED_BARS_15M:
+                # REST backfill failed and the WebSocket has only delivered the still-forming
+                # bar: every analyst would answer "history too thin" and the meeting would
+                # burn model calls for nothing.  Fail closed, and let the next pass retry.
+                logger.warning(
+                    "Scanner meeting for %s skipped: no closed 15m candle yet (REST backfill "
+                    "unavailable, WebSocket has only the forming bar)",
+                    symbol,
+                )
+                self._last_scan_meeting.pop(symbol, None)
+                return
             signal = {
                 "symbol": symbol,
                 "setup": "AGENT",
@@ -1586,7 +1635,7 @@ class EngineRuntime:
             except BinanceError as exc:
                 if hasattr(executor, "note_read_failure"):
                     executor.note_read_failure(exc)
-                logger.warning("Positions: skipping the %s book, exchange unavailable: %s", book_key.value, exc)
+                self._log_book_unavailable("Positions", book_key, exc)
                 continue
             for position in book_positions:
                 if position.is_flat and open_only:
@@ -1652,7 +1701,7 @@ class EngineRuntime:
             except BinanceError as exc:
                 if hasattr(executor, "note_read_failure"):
                     executor.note_read_failure(exc)
-                logger.warning("Orders: skipping the %s book, exchange unavailable: %s", book_key.value, exc)
+                self._log_book_unavailable("Orders", book_key, exc)
                 continue
             for order in book_orders:
                 rows.append(
@@ -1758,7 +1807,7 @@ class EngineRuntime:
             except BinanceError as exc:
                 # A LIVE book with bad credentials / no route to the exchange must not
                 # take the whole performance page down; PAPER still renders.
-                logger.warning("Performance: skipping the %s book, exchange unavailable: %s", book.value, exc)
+                self._log_book_unavailable("Performance", book, exc)
                 continue
             books.append(
                 {

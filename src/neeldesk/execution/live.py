@@ -31,7 +31,7 @@ from decimal import Decimal
 from typing import Any
 
 from neeldesk.config import Book, Direction
-from neeldesk.exchange.rest import BinanceError
+from neeldesk.exchange.rest import BinanceAPIError, BinanceCredentialsError, BinanceError
 from neeldesk.exchange.models import (
     AccountSnapshot,
     AlgoOrderRequest,
@@ -53,6 +53,18 @@ logger = logging.getLogger("neeldesk.execution.live")
 #: read-only polling (dashboard, equity job, scanner) backs off for this long instead of
 #: retrying a signed request, with its own timeouts, on every poll.
 LIVE_READ_COOLDOWN_SECONDS = 60.0
+#: A rejected key (-2014 format, -2015 key/IP/permissions, -1022 signature) fails identically
+#: until someone edits ``.env`` and restarts, so polling it every minute only adds noise and
+#: needless requests.  Enabling the book still re-checks immediately.
+LIVE_CREDENTIAL_COOLDOWN_SECONDS = 600.0
+CREDENTIAL_ERROR_CODES = frozenset({-2014, -2015, -1022})
+
+
+def is_credential_error(exc: BaseException) -> bool:
+    """True when Binance (or the client) says the configured API key/secret is the problem."""
+    if isinstance(exc, BinanceCredentialsError):
+        return True
+    return isinstance(exc, BinanceAPIError) and exc.code in CREDENTIAL_ERROR_CODES
 
 
 class LiveExecutor(Executor):
@@ -114,7 +126,10 @@ class LiveExecutor(Executor):
     def note_read_failure(self, exc: BinanceError) -> None:
         """Start (or extend) the read cooldown after a failed read-only call."""
         if not self._enabled:
-            self._read_paused_until = time.monotonic() + LIVE_READ_COOLDOWN_SECONDS
+            cooldown = (
+                LIVE_CREDENTIAL_COOLDOWN_SECONDS if is_credential_error(exc) else LIVE_READ_COOLDOWN_SECONDS
+            )
+            self._read_paused_until = time.monotonic() + cooldown
             self._last_read_error = exc
 
     async def snapshot(self) -> BookSnapshot:
