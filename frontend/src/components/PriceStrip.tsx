@@ -44,9 +44,15 @@ export function PriceStrip({
       forceStale={stale}
       className="desk-strip"
       testId="panel-strip"
-      bodyClassName="px-1 py-0.5 overflow-x-auto"
+      bodyClassName="px-1 py-0.5"
     >
-      <div className="flex gap-1 min-w-0 h-full items-stretch" role="list" aria-label="Watched symbols">
+      {/* The strip is a horizontally scrollable rail on desktop but must never widen the
+          mobile page: `overflow-x-auto` + `min-w-0` keeps the overflow inside the panel. */}
+      <div
+        className="flex gap-1 min-w-0 h-full items-stretch overflow-x-auto max-[480px]:overflow-x-auto"
+        role="list"
+        aria-label="Watched symbols"
+      >
         {items.map((item) => {
           const age = qualityAge(item.quality, now);
           const itemStale = item.quality.stale || (Number.isFinite(age) && age > 15);

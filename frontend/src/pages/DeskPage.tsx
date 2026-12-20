@@ -264,6 +264,18 @@ export function DeskPage({ activeBook, socketStatus }: DeskPageProps) {
   /* ---- derived ----------------------------------------------------- */
 
   const socketDown = socketStatus === 'closed' || socketStatus === 'error';
+
+  /**
+   * A panel is stale when either its own payload quality says so, or the socket is down,
+   * or the shell's status payload reports the relevant feed stale. `forceStale` is the
+   * OR of those, so the server's `quality.stale = true` is never overridden by a fresh
+   * client clock.
+   */
+  const feeds = store.status?.feeds;
+  const marketStale = socketDown || feeds?.market?.stale === true || feeds?.public?.stale === true;
+  const privateStale = socketDown || feeds?.private?.stale === true;
+  const restStale = socketDown || feeds?.rest?.stale === true;
+
   const chartQuality: DataQuality | null = chart.data?.quality ?? null;
   const depthQuality: DataQuality | null = depth.data?.quality ?? null;
   const tapeQuality: DataQuality | null = tape.data?.quality ?? null;
@@ -323,7 +335,7 @@ export function DeskPage({ activeBook, socketStatus }: DeskPageProps) {
         state={strip.state}
         errorText={strip.error}
         onRetry={() => void loadStrip()}
-        stale={socketDown}
+        stale={marketStale}
         selectedSymbol={symbol}
         onSelectSymbol={setSymbol}
       />
@@ -334,7 +346,7 @@ export function DeskPage({ activeBook, socketStatus }: DeskPageProps) {
         state={chart.state}
         errorText={chart.error}
         onRetry={() => void loadChart(symbol, timeframe)}
-        stale={socketDown}
+        stale={marketStale}
         symbol={symbol}
         timeframe={timeframe}
         headline={headline}
@@ -348,7 +360,7 @@ export function DeskPage({ activeBook, socketStatus }: DeskPageProps) {
         state={depth.state}
         errorText={depth.error}
         onRetry={() => void loadDepth(symbol)}
-        stale={socketDown}
+        stale={marketStale}
         symbol={symbol}
       />
 
@@ -358,7 +370,7 @@ export function DeskPage({ activeBook, socketStatus }: DeskPageProps) {
         state={tape.state}
         errorText={tape.error}
         onRetry={() => void loadTape(symbol)}
-        stale={socketDown}
+        stale={marketStale}
         symbol={symbol}
       />
 
@@ -367,7 +379,7 @@ export function DeskPage({ activeBook, socketStatus }: DeskPageProps) {
         state={matrix.state}
         errorText={matrix.error}
         onRetry={() => void loadMatrix()}
-        stale={socketDown}
+        stale={restStale}
       />
 
       <ExecutionFeed
@@ -375,7 +387,7 @@ export function DeskPage({ activeBook, socketStatus }: DeskPageProps) {
         state={execution.state}
         errorText={execution.error}
         onRetry={() => void loadExecution()}
-        stale={socketDown}
+        stale={privateStale}
         newestAge={execNewestAt === null ? null : Math.max(0, (now - execNewestAt) / 1000)}
       />
 
@@ -385,7 +397,7 @@ export function DeskPage({ activeBook, socketStatus }: DeskPageProps) {
         state={positions.state}
         errorText={positions.error}
         onRetry={() => void loadPositions()}
-        stale={socketDown}
+        stale={privateStale}
         activeBook={activeBook}
         bookFilter={positionsFilter}
         onBookFilterChange={setPositionsFilter}
@@ -416,7 +428,7 @@ export function DeskPage({ activeBook, socketStatus }: DeskPageProps) {
             }
           })();
         }}
-        stale={socketDown}
+        stale={privateStale}
         closedTrades={perfBook?.trades ?? null}
         sampleSizeOk={perfBook?.sample_size_ok ?? null}
         winRate={perfBook?.win_rate ?? null}

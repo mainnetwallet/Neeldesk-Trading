@@ -420,13 +420,19 @@ def _has_stop(book: KillSwitchBook, position: ExchangePosition) -> bool:
 
 
 def _describe(position: ExchangePosition, book: Book) -> dict[str, Any]:
+    """Describe a position for the audit trail.
+
+    Reads every attribute defensively: the kill switch runs in an emergency, so a
+    partially-populated or substituted position object must never raise here and
+    abort the flattening sequence mid-way.
+    """
     return {
         "book": book.value,
-        "symbol": position.symbol,
-        "quantity": str(position.quantity),
-        "entry_price": str(position.entry_price),
-        "mark_price": str(position.mark_price),
-        "liquidation_price": str(position.liquidation_price),
+        "symbol": getattr(position, "symbol", ""),
+        "quantity": str(getattr(position, "quantity", ZERO)),
+        "entry_price": str(getattr(position, "entry_price", ZERO)),
+        "mark_price": str(getattr(position, "mark_price", ZERO)),
+        "liquidation_price": str(getattr(position, "liquidation_price", ZERO)),
         "has_stop": bool((position.raw or {}).get("neeldesk_has_stop", False)),
     }
 

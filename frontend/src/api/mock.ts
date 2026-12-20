@@ -158,15 +158,18 @@ export async function mockRequest<T>(path: string, init: MockRequestInit = {}): 
   const scenario = mockScenario();
   const method = (init.method ?? 'GET').toUpperCase();
 
-  await delay(scenario.mode === 'loading' ? LOADING_HOLD_MS : MOCK_LATENCY_MS, init.signal);
-
   const url = path.startsWith('http') ? new URL(path) : new URL(path, 'http://mock.local');
   const route = url.pathname;
   const q = url.searchParams;
+  const isAuthRoute = route.startsWith('/api/auth/') || route === '/api/health';
+
+  // The `loading` scenario must expose panels stuck in `loading`, so the session probe
+  // (which gates the whole shell) resolves normally while the data endpoints are held open.
+  const holdOpen = scenario.mode === 'loading' && !isAuthRoute;
+  await delay(holdOpen ? LOADING_HOLD_MS : MOCK_LATENCY_MS, init.signal);
 
   // In the `error` scenario the auth routes still succeed, otherwise the failing data
   // endpoints could never be reached past the login modal. Only data endpoints fail.
-  const isAuthRoute = route.startsWith('/api/auth/') || route === '/api/health';
   if (scenario.mode === 'error' && !isAuthRoute) {
     fail(503, 'backend_unavailable', 'MOCK: simulated backend failure for the error-state test');
   }
@@ -375,6 +378,11 @@ export function createMockSocket(intervalMs = 2000): SocketLike {
 
   function emitFor(list: string[]): void {
     const scenario = mockScenario();
+    if (scenario.mode === 'loading') {
+      // Stay silent while the REST endpoints are held open, so every panel is observably
+      // in its `loading` state instead of being back-filled by the socket.
+      return;
+    }
     if (scenario.mode === 'error') {
       emit({ type: 'error', data: { code: 'mock_error', message: 'MOCK: simulated live-channel failure' } });
       return;

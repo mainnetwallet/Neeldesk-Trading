@@ -346,7 +346,9 @@ export function CandleChart({
           </span>
         </span>
       </div>
-      <div ref={containerRef} className={`${heightClass} min-h-0 w-full`} data-testid="chart-canvas" />
+      {/* The chart container must never dictate the page width: `min-w-0` lets the
+          lightweight-charts canvas shrink to its flex/grid cell on narrow screens. */}
+      <div ref={containerRef} className={`${heightClass} min-h-0 w-full min-w-0 overflow-hidden`} data-testid="chart-canvas" />
     </Panel>
   );
 }

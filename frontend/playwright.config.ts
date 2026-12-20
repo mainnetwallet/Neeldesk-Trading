@@ -1,4 +1,4 @@
-import { defineConfig } from '@playwright/test';
+import { defineConfig, devices } from '@playwright/test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -60,10 +60,16 @@ export default defineConfig({
     },
   },
   projects: [
+    // The 1920x1080 project is the default; `desk-mobile.spec.ts` overrides the viewport
+    // (and `isMobile`) per test via `test.use({...})`.
     {
       name: 'desktop-1920x1080',
       testMatch: /.*\.spec\.ts/,
-      use: { viewport: { width: 1920, height: 1080 } },
+      use: {
+        ...devices['Desktop Chrome'],
+        viewport: { width: 1920, height: 1080 },
+        deviceScaleFactor: 1,
+      },
     },
   ],
   webServer: {

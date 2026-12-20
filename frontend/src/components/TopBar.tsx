@@ -88,7 +88,7 @@ export function TopBar({
 
   return (
     <header
-      className="flex items-center gap-2 px-2 h-9 shrink-0 border-b border-line bg-panel"
+      className="flex items-center gap-2 px-2 h-9 max-[480px]:h-auto max-[480px]:py-1 shrink-0 border-b border-line bg-panel max-[480px]:flex-wrap max-[480px]:overflow-hidden"
       data-testid="topbar"
       role="banner"
     >
@@ -130,13 +130,23 @@ export function TopBar({
         >
           LIVE
         </button>
+        {/* The switch is only natively disabled while the kill switch is running. When the
+            LIVE gate blocks enabling it stays focusable and opens the confirmation dialog,
+            which states the reason and shows the /api/live/gate checks plus the PAPER
+            evidence — the operator must be able to read why LIVE is unavailable. */}
         <button
           type="button"
           className="btn"
           role="switch"
           aria-checked={liveOn}
-          aria-label={liveOn ? 'Disable LIVE trading' : 'Enable LIVE trading'}
-          disabled={!liveAllowed || killActive}
+          aria-label={
+            liveOn
+              ? 'Disable LIVE trading'
+              : liveAllowed
+                ? 'Enable LIVE trading'
+                : `Enable LIVE trading — currently blocked: ${liveBlockReason ?? 'not permitted'}`
+          }
+          disabled={killActive}
           title={
             killActive
               ? 'LIVE toggle is locked while the kill switch is running'
@@ -144,6 +154,7 @@ export function TopBar({
           }
           onClick={() => onRequestToggleBook('LIVE', !liveOn)}
           data-testid="toggle-live"
+          data-live-allowed={liveAllowed ? 'true' : 'false'}
         >
           {liveOn ? 'LIVE ON' : 'LIVE OFF'}
         </button>
@@ -153,7 +164,11 @@ export function TopBar({
       <div className="w-px h-5 bg-line shrink-0" aria-hidden="true" />
 
       {/* Feed connection dots */}
-      <div className="flex items-center gap-2 shrink-0" data-testid="feed-dots" aria-label="Feed connection state">
+      <div
+        className="flex items-center gap-2 shrink-0 max-[480px]:gap-1.5 max-[480px]:order-last max-[480px]:w-full"
+        data-testid="feed-dots"
+        aria-label="Feed connection state"
+      >
         {FEEDS.map((name) => (
           <StatusDot
             key={name}
@@ -177,7 +192,7 @@ export function TopBar({
       </div>
 
       {/* Latency + clock */}
-      <div className="flex items-center gap-2 shrink-0">
+      <div className="flex items-center gap-2 shrink-0 max-[480px]:hidden">
         <span
           className="label-b"
           data-testid="latency"
@@ -194,7 +209,7 @@ export function TopBar({
       <div className="flex-1 min-w-0" />
 
       {/* Equity · day PnL · drawdown */}
-      <div className="flex items-center gap-3 shrink-0" data-testid="topbar-metrics">
+      <div className="flex items-center gap-3 shrink-0 max-[480px]:gap-2 max-[480px]:order-last max-[480px]:w-full max-[480px]:justify-between" data-testid="topbar-metrics">
         <div className="flex flex-col items-end leading-none">
           <span className="label">{activeBook} equity</span>
           <span className="num text-[12px]" data-testid="topbar-equity">

@@ -449,11 +449,12 @@ def register_sqlite_decimal_adapter() -> None:
 
 async def _run_migrations(settings, *, console: Console | None = None):
     """Migrations + seed rows on the configured database.  Idempotent."""
-    from neeldesk.db import create_engine
     from neeldesk.db.migrations import ensure_seed_rows, run_migrations
 
     register_sqlite_decimal_adapter()
-    engine = create_engine(settings)
+    # make_probe_engine is used deliberately: it is the only engine factory here
+    # that can actually connect to PostgreSQL (see its docstring).
+    engine = make_probe_engine(settings)
     try:
         result = await run_migrations(engine)
         await ensure_seed_rows(engine, paper_balance=str(settings.paper_start_balance))
@@ -462,11 +463,52 @@ async def _run_migrations(settings, *, console: Console | None = None):
         await engine.dispose()
 
 
+#: psycopg (v3) rejects the asyncpg-style ``server_settings`` connect argument.
+#: ``neeldesk.db.create_engine`` passes it for PostgreSQL, which makes *every*
+#: connection fail with ``invalid connection option "server_settings"``. The CLI
+#: builds its short-lived probe engines itself and omits that key, so the
+#: PostgreSQL path works today. Reported upstream; simplify once create_engine is
+#: fixed.
+_UNSUPPORTED_PSYCOPG_CONNECT_ARGS = frozenset({"server_settings"})
+
+
+def make_probe_engine(settings):
+    """Build a short-lived engine for read-only probes (caller disposes it).
+
+    Deliberately does not delegate to ``neeldesk.db.create_engine`` for
+    PostgreSQL: that factory currently passes an asyncpg-only ``server_settings``
+    connect argument that psycopg v3 rejects, and its ``pool=False`` mode combines
+    ``NullPool`` with ``pool_size`` (also rejected by SQLAlchemy). SQLite keeps
+    using the shared factory so the pragmas registered there still apply.
+    """
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    from neeldesk.db import create_engine, is_sqlite, normalize_url
+
+    target = normalize_url(settings.database_url)
+    if is_sqlite(target):
+        return create_engine(settings)
+
+    connect_args: dict[str, Any] = {"application_name": "neeldesk"}
+    for key in _UNSUPPORTED_PSYCOPG_CONNECT_ARGS:
+        connect_args.pop(key, None)
+    return create_async_engine(
+        target,
+        echo=settings.database_echo,
+        future=True,
+        pool_size=5,
+        max_overflow=2,
+        pool_pre_ping=True,
+        pool_recycle=1800,
+        connect_args=connect_args,
+    )
+
+
 async def probe_database_info(settings):
     """Return ``DatabaseInfo`` or raise a clear error naming the backend."""
-    from neeldesk.db import create_engine, probe_database
+    from neeldesk.db import probe_database
 
-    engine = create_engine(settings, pool=False)
+    engine = make_probe_engine(settings)
     try:
         return await probe_database(engine)
     finally:
@@ -476,9 +518,7 @@ async def probe_database_info(settings):
 async def table_names(settings) -> list[str]:
     from sqlalchemy import text
 
-    from neeldesk.db import create_engine
-
-    engine = create_engine(settings, pool=False)
+    engine = make_probe_engine(settings)
     try:
         async with engine.connect() as conn:
             if engine.url.get_backend_name().startswith("postgresql"):
@@ -503,9 +543,7 @@ async def table_names(settings) -> list[str]:
 async def schema_version_of(settings) -> int | None:
     from sqlalchemy import text
 
-    from neeldesk.db import create_engine
-
-    engine = create_engine(settings, pool=False)
+    engine = make_probe_engine(settings)
     try:
         async with engine.connect() as conn:
             result = await conn.execute(
@@ -1514,7 +1552,7 @@ def cmd_start(args: argparse.Namespace, console: Console) -> int:
 
 
 async def _start_async(args: argparse.Namespace, console: Console, root: Path) -> int:
-    from neeldesk.db import create_engine, wait_for_database
+    from neeldesk.db import wait_for_database
     from neeldesk.lock import InstanceLock, LockError, force_remove_stale_files
     from neeldesk.logging_setup import setup_logging
 
@@ -1535,7 +1573,8 @@ async def _start_async(args: argparse.Namespace, console: Console, root: Path) -
 
     backend = database_kind(settings.database_url)
     console.info(f"Database backend: {backend} ({safe_database_url(settings.database_url)})")
-    engine = create_engine(settings)
+    # make_probe_engine is the project's only working PostgreSQL factory today.
+    engine = make_probe_engine(settings)
     try:
         console.step("Waiting for the database")
         try:
@@ -1626,16 +1665,41 @@ async def _serve(
             logger.info("shutdown requested (%s)", reason)
             stop_event.set()
 
+    async def stop_callback() -> None:
+        """Coroutine handed to the app for the authenticated local control stop."""
+        request_stop(reason="authenticated local control endpoint")
+
+    # The runtime token authenticates ``POST /api/internal/control/stop``
+    # (DECISIONS.md D-04). It is generated by InstanceLock and published in
+    # .neeldesk.runtime.json with 0600 permissions; ``neeldesk stop`` reads the
+    # same token, so the two halves of the handshake always agree.
+    control_token = lock.info.token if lock.info is not None else None
+
     kwargs: dict[str, Any] = {
         "settings": settings,
         "engine": engine,
         "request_stop": request_stop,
         "stop_event": stop_event,
+        # create_app() accepts these; passing only what the factory declares is
+        # handled by _call_factory, so an older/newer signature still works.
+        "control_token": control_token,
+        "services": {
+            "stop_callback": stop_callback,
+            "engine": engine,
+            "lock": lock,
+        },
     }
     if app_factory is not None:
         app = _call_factory(app_factory, kwargs, console)
     else:
         app = app_obj
+    # Belt and braces for factories that take no keyword arguments at all: set
+    # the module-level fallback the control endpoint also honours.
+    if control_token and hasattr(module, "STOP_CALLBACK"):
+        try:
+            module.STOP_CALLBACK = stop_callback  # type: ignore[attr-defined]
+        except Exception:  # pragma: no cover - defensive
+            pass
 
     # -- engine (optional while it is still being built) -------------------
     engine_spec = importlib.util.find_spec(ENGINE_APP_MODULE)
@@ -2198,7 +2262,11 @@ def cmd_preflight(args: argparse.Namespace, console: Console) -> int:
             from neeldesk.exchange.rest import BinanceFuturesRest
 
             rest_client = BinanceFuturesRest(settings)
-        preflight = Preflight(settings, rest=rest_client)
+        preflight = Preflight(
+            settings,
+            rest=rest_client,
+            db_probe=lambda: _preflight_db_probe(settings),
+        )
         result = asyncio.run(preflight.run())
     except Exception as exc:
         console.fail(f"Preflight crashed: {exc.__class__.__name__}: {_short_error(exc)}")
@@ -2232,13 +2300,19 @@ def cmd_preflight(args: argparse.Namespace, console: Console) -> int:
             console.plain(f"        fix: {remediation}")
 
     if result.self_test:
-        self_ok = bool(result.self_test.get("ok"))
-        total = len(result.self_test.get("checks", []))
+        # The validator reports `passed` at the top level and one entry per
+        # assertion under `checks` (each with `ok`, `name`, `detail`).
+        assertions = result.self_test.get("checks", [])
+        self_ok = bool(result.self_test.get("passed"))
+        total = len(assertions)
+        failed_names = [c.get("name", "?") for c in assertions if not c.get("ok")]
         marker = "[ok]" if self_ok else "[fail]"
-        console.plain(
-            f"{marker} safety_self_test: deterministic assertions "
-            f"({'all passed' if self_ok else 'FAILED'}, {total} checks)"
-        )
+        detail = "all passed" if self_ok else f"FAILED: {', '.join(failed_names) or 'unknown'}"
+        console.plain(f"{marker} safety_self_test: {total} deterministic assertions ({detail})")
+        if not self_ok and getattr(args, "verbose", False):
+            for assertion in assertions:
+                if not assertion.get("ok"):
+                    console.plain(f"        {assertion.get('name')}: {assertion.get('detail')}")
 
     console.plain("")
     console.plain(f"Summary: {result.summary()}")
@@ -2270,18 +2344,26 @@ def cmd_preflight(args: argparse.Namespace, console: Console) -> int:
     return EXIT_OK if result.passed else EXIT_PREFLIGHT_FAILED
 
 
+async def _preflight_db_probe(settings) -> dict[str, Any]:
+    """Database snapshot for :class:`neeldesk.services.preflight.Preflight`.
+
+    Returns the mapping the preflight's ``database`` check expects:
+    ``backend``, ``server_version``, ``timescaledb``, ``database`` and ``host``.
+    Read-only: it issues a single ``SELECT 1``-style probe and never writes.
+    """
+    info = await probe_database_info(settings)
+    payload = info.as_dict()
+    payload["schema_version"] = await schema_version_of(settings)
+    return payload
+
+
 async def _store_preflight(settings, payload: dict[str, Any]) -> None:
     from sqlalchemy import text
 
-    from neeldesk.db import create_engine
-
     # Mirrors neeldesk.db.models.PreflightRun without importing the ORM class, so
     # the CLI stays usable even if the model layer is mid-refactor.
-    self_test = next(
-        (c.get("self_test", {}) for c in payload["checks"] if c["check"] == "safety_self_test"),
-        {},
-    )
-    engine = create_engine(settings, pool=False)
+    self_test = payload.get("self_test") or {}
+    engine = make_probe_engine(settings)
     try:
         async with engine.begin() as conn:
             dialect = conn.engine.url.get_backend_name()
@@ -2846,7 +2928,10 @@ def cmd_test(args: argparse.Namespace, console: Console) -> int:
             console.warn("frontend/package.json exists but npm is not on PATH; skipping Vitest.")
         else:
             console.step("Vitest (frontend/)")
-            npm_args = ["npm", args.npm_script] + extra
+            # Extra arguments after `--` are pytest arguments (per the CLI help and
+            # the specification); they are never forwarded to npm, which would
+            # either ignore or misinterpret a `-k EXPR` filter.
+            npm_args = ["npm", args.npm_script]
             completed = run_command(
                 Command(npm_args, f"run {args.npm_script}", cwd=frontend),
                 console,

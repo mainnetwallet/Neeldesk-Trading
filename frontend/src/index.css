@@ -601,6 +601,15 @@
 
     .panel-body {
       overflow: hidden;
+      max-width: 100vw;
+    }
+
+    /* Nothing inside a mobile panel may exceed the viewport width. */
+    .panel,
+    .panel-body,
+    .panel-body > * {
+      max-width: 100%;
+      box-sizing: border-box;
     }
   }
 }
