@@ -140,3 +140,45 @@ Every design choice, external API verification, mathematical definition, cross-p
 
 ### D-19: PAPER mark price and the "no depth" flattening fallback
 - **Decision**: the PAPER book's mark price is the order-book mid when a book exists, otherwise the last trade print. A marketable order with **no book at all is rejected** ("refusing to invent a PAPER fill"), because inventing a price would silently fabricate profit. The one exception is an *exit*: the kill switch and stop-failure path may close at the last known mark, because a flattening operation must terminate rather than spin forever while the operator believes the kill switch worked. That fallback is recorded on the fill as `synthetic: true`.
+
+---
+
+## 5. Cross-Platform & Verification Defects Found in End-to-End Testing
+
+Each of these was found by a verification pass, reproduced, fixed at the source, and
+covered by a regression test. They are recorded because the *reason* each occurred is a
+category of mistake worth avoiding again.
+
+### D-20: `psycopg` vs `asyncpg` connect options must never be conflated
+- **Defect**: `create_engine` passed `connect_args={"server_settings": {}}`, which is an **asyncpg-only** option. `psycopg` v3 rejects it with `invalid connection option "server_settings"`, so *every* PostgreSQL connection failed.
+- **Fix**: a single `_connect_args_for(target)` helper picks the correct spelling per driver (`application_name` for psycopg, `server_settings.application_name` for asyncpg). One function, so the two drivers cannot drift apart again.
+
+### D-21: `NullPool` takes no pool sizing
+- **Defect**: `create_engine(pool=False)` set `poolclass=NullPool` while still passing `pool_size`, which raises at construction. The CLI's short-lived probe path was therefore always broken.
+- **Fix**: sizing arguments are only applied when a pooling class is actually used.
+
+### D-22: raw `text()` statements need a SQLite `Decimal` adapter
+- **Defect**: SQLAlchemy's ORM binds `Decimal` through its own `Numeric` type, but **raw** `text()` statements hand the value straight to `sqlite3`, which raises `Error binding parameter N: type 'decimal.Decimal' is not supported`. This broke `ensure_seed_rows`, and with it every fresh local start.
+- **Fix**: `register_sqlite_adapters()` registers a stdlib `sqlite3` adapter that binds `Decimal` as its exact **string** form (never a float, so no precision is lost). It is a no-op on PostgreSQL and is idempotent.
+
+### D-23: a missing voter is not an abstention
+- **Decision**: **all four** voters must respond. The 3-of-4 rule then governs *agreement* among them. An earlier implementation accepted three replies as a quorum, which would let an unreachable analyst silently become an abstention — precisely the failure mode spec section 7.1 closes off. A missing voter now produces `FAILED` with a reason naming the role.
+
+### D-24: a deadline that has already passed is an immediate timeout
+- **Decision**: if `deadline_at` is in the past when a meeting starts, the meeting returns `TIMED_OUT` immediately with no plan. Clamping the remaining time to a small positive floor (as an earlier implementation did) let the meeting finish and hand the engine a plan built on a trigger that had already fired. A staleness check downstream would usually catch it, but the meeting itself must refuse.
+
+### D-25: a missing Critic is `FAILED`, a vetoing Critic is `REJECTED`
+- **Decision**: the two are distinguished in the persisted status, and the reason text says which. Operators need to tell "the desk said no" from "the desk could not decide", and conflating them hid a real availability problem. A driver-level bug — the stage-5 wrapper overwrote any more specific status with `REJECTED` — was fixed at the same time.
+
+### D-26: the kill switch's audit helper must never raise
+- **Decision**: `_describe` reads every position attribute through `getattr` with a default. The kill switch runs in an emergency; a partially-populated position object must not abort the flattening sequence halfway through and leave positions open.
+
+### D-27: PAPER partial-target fills are recorded per target index
+- **Defect**: without tracking which take-profit levels had already filled, a later bar still above an earlier target re-filled it, silently closing far more of the position than the benchmark rules allow — which flatters the shadow book.
+- **Fix**: `ShadowPosition.filled_targets` records filled indices, so each level fills exactly once.
+
+### D-28: a bar that spans both the stop and a target counts as a loss
+- **Decision**: inside a single bar the stop is evaluated **before** the targets. Assuming the favourable outcome when both were possible is the classic way a backtest lies; the honest backtest takes the loss.
+
+### D-29: Windows `PowerShell 5.1` compatibility is enforced, not hoped for
+- **Decision**: `neeldesk.ps1` avoids every PowerShell 7-only construct (`&&`, `||`, `??`, the ternary operator, `-Parallel`), and `scripts/check_ps51.py` strips comments and quoted strings before asserting that none appear. Graceful stop uses a token-authenticated local HTTP endpoint rather than POSIX signals, so the same code path works on Windows and Linux. `tzdata` is a dependency because Windows ships no system time-zone database. Real PowerShell 5.1 execution is verified in CI on `windows-latest`; it cannot be verified on the Linux build host, and this document says so rather than claiming otherwise.
