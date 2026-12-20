@@ -535,14 +535,19 @@
 
   /* ≤480px: a REORDERED single column (chart → positions → session → feeds). */
   @media (max-width: 480px) {
+    /* The document itself must scroll: release the 100%-height shell so the natural
+       page height is the stacked column, not one clipped viewport. */
     html,
     body {
-      overflow: auto;
+      height: auto;
+      min-height: 100%;
+      overflow: visible;
     }
 
     #root {
       overflow: visible;
       height: auto;
+      min-height: 0;
     }
 
     .desk-grid {
@@ -552,41 +557,50 @@
       height: auto;
     }
 
+    /* Contractual mobile order: chart → positions → session PnL → feeds. */
     .desk-strip {
       order: 0;
-      min-height: 64px;
+      height: auto;
+      min-height: 86px;
     }
     .desk-chart {
       order: 1;
-      min-height: 300px;
+      height: 360px;
     }
     .desk-positions {
       order: 2;
-      min-height: 260px;
+      height: 320px;
     }
     .desk-session {
       order: 3;
-      min-height: 220px;
+      height: 300px;
     }
     .desk-matrix {
       order: 4;
-      min-height: 240px;
+      height: 300px;
     }
     .desk-exec {
       order: 5;
-      min-height: 220px;
+      height: 280px;
     }
     .desk-depth {
       order: 6;
-      min-height: 240px;
+      height: 300px;
     }
     .desk-tape {
       order: 7;
-      min-height: 200px;
+      height: 260px;
     }
 
+    /* Each mobile panel gets a usable fixed height; its body scrolls internally so a
+       60-row tape cannot push every other panel off the page. */
     .panel {
-      overflow: visible;
+      overflow: hidden;
+      flex: 0 0 auto;
+    }
+
+    .panel-body {
+      overflow: hidden;
     }
   }
 }

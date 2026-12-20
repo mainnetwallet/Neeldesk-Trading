@@ -475,6 +475,11 @@ export function mockTape(symbol = 'BTCUSDT', limit = 60): TapeResponse {
   const seed = SYMBOLS.find((s) => s.symbol === symbol) ?? SYMBOLS[0];
   const local = mulberry32(seed.symbol.length * 977);
   const prints = [];
+  // An empty scenario models a session in which no aggressive print crossed the book at
+  // all: the tape is genuinely empty rather than "zero prints at a fabricated price".
+  if (scenario.mode === 'empty') {
+    return { symbol: seed.symbol, prints: [], quality: quality(0.5) };
+  }
   for (let i = 0; i < limit; i++) {
     const buy = local() > 0.46;
     prints.push({
@@ -500,7 +505,8 @@ export function mockScanner(): ScannerResponse {
       listing_days: 900 + i * 340,
       regime: s.regime,
       atr_pct_14: 0.8 + i * 0.31,
-      signals_today: (['S1', 'S2', 'S0', 'S3', 'S4', 'S1', 'S2', 'AGENT'] as SetupId[]).slice(i, i + 1),
+      // Usually empty: a setup signal names a symbol only when it actually fired today.
+      signals_today: (i % 3 === 0 ? [] : [(['S1', 'S2', 'S4', 'AGENT'] as SetupId[])[i % 4]]) as SetupId[],
       min_order_notional: dec(s.base < 1 ? 5 : 50, 2),
       min_margin_at_1x: dec(s.base < 1 ? 5 : 50, 2),
       last: lastPrice(s),

@@ -434,15 +434,24 @@ class OrderValidator:
         result.required_margin = (qty * price) / Decimal(plan.leverage)
 
         if qty <= 0:
+            min_qty_zero = filters.min_order_quantity(price)
+            min_notional_zero = filters.min_order_notional(price)
             self._reject(
                 result,
                 RejectCode.INSUFFICIENT_MIN_NOTIONAL,
                 f"A margin of {margin_target} at {plan.leverage}x cannot buy one step "
-                f"({filters.effective_step}) of {plan.symbol} at {price}.",
+                f"({filters.effective_step}) of {plan.symbol} at {price}. The exchange "
+                f"requires at least {min_qty_zero} "
+                f"({min_notional_zero} USDT) = {filters.min_margin(price, plan.leverage)} "
+                "USDT of margin at this leverage. The size is NOT rounded up.",
                 {
                     "margin_target": str(margin_target),
                     "step_size": str(filters.effective_step),
                     "price": str(price),
+                    "min_order_quantity": str(min_qty_zero),
+                    "min_order_notional": str(min_notional_zero),
+                    "min_margin": str(filters.min_margin(price, plan.leverage)),
+                    "leverage": plan.leverage,
                 },
             )
             return self._finalize(result)

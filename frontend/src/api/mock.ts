@@ -160,13 +160,16 @@ export async function mockRequest<T>(path: string, init: MockRequestInit = {}): 
 
   await delay(scenario.mode === 'loading' ? LOADING_HOLD_MS : MOCK_LATENCY_MS, init.signal);
 
-  if (scenario.mode === 'error') {
-    fail(503, 'backend_unavailable', 'MOCK: simulated backend failure for the error-state test');
-  }
-
   const url = path.startsWith('http') ? new URL(path) : new URL(path, 'http://mock.local');
   const route = url.pathname;
   const q = url.searchParams;
+
+  // In the `error` scenario the auth routes still succeed, otherwise the failing data
+  // endpoints could never be reached past the login modal. Only data endpoints fail.
+  const isAuthRoute = route.startsWith('/api/auth/') || route === '/api/health';
+  if (scenario.mode === 'error' && !isAuthRoute) {
+    fail(503, 'backend_unavailable', 'MOCK: simulated backend failure for the error-state test');
+  }
 
   // ---- §2 auth -----------------------------------------------------
   if (route === '/api/health') {

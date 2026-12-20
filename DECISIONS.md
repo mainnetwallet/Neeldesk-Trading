@@ -109,3 +109,34 @@ Every design choice, external API verification, mathematical definition, cross-p
   - Active stop for S0 is the highest exit channel among active lookbacks,ratcheted upward so **the stop never moves down**: $\text{Stop}_t = \max(\text{Stop}_{t-1}, \max_{N \text{ active}} E_N)$.
 - **Setup Tagging (`setup` vs `AGENT`)**:
   - Per Section 6: *"`setup` names a signal only when the trade follows that signal's direction, otherwise it is `AGENT`."* Enforced both in `HeadTrader` instructions and in code validation.
+
+---
+
+## 4. Data Layer, Indicator Mathematics & Rendering (Section 6 & 8)
+
+### D-11: Bollinger Bands use population σ; width is a fraction, `_pct_` keys are percent
+- **Decision**: `bollinger()` computes the **population** standard deviation (dividing by `n`), matching John Bollinger's own definition. `bollinger().width` is returned as a **fraction** — `(upper - lower) / middle` — while every bundle key carrying the `_pct_` suffix (`bb_width_pct_15m`, etc.) exposes the same quantity multiplied by 100. Both are documented in a unit table in the `compute_indicator_bundle` docstring, because the earlier mismatch (a fraction under a `_pct_` name) was a genuine defect caught in review.
+
+### D-12: Wilder warm-up indices for RSI and ADX
+- **Decision**: RSI's first defined value is at index `period` (14 for the default), seeded from exactly `period` real deltas. ADX's first defined value is at index `2 * period - 1`. Directional movement and true range are sliced to the same start index before Wilder smoothing, so DM[i] and TR[i] always describe the same bar. The original implementation prepended a phantom zero (seeding RSI one bar early) and paired each bar's DM with the previous bar's TR; both errors were caught by an independent exact-Fraction reference implementation in review and fixed.
+
+### D-13: Fractal swing confirmation requires exactly `lookback` closed bars on each side
+- **Decision**: bar `i` is a swing high when `high[i]` is strictly greater than the `lookback` highs before it and **greater than or equal to** the `lookback` highs after it (strict-before/non-strict-after, so a double top still registers). The right-hand comparison window is **always exactly `lookback` bars** and never grows to `lookback + 1` when the final bar is unclosed. Consequence: a confirmed swing is immutable — appending bars can only *add* swings, never delete one, so the swing set cannot flip when the live bar's `closed` flag toggles. `market_structure` inherits this guarantee.
+
+### D-14: Regime, including SHOCK, is information and never a block
+- **Decision**: `regime.py` has no veto, block, allow or approve path; `classify_regime` always returns a `RegimeResult`. With fewer than 60 4h bars or fewer than 60 1h bars it returns `data_ok=False` together with a best-effort label rather than raising or abstaining. It additionally filters malformed (non-`Bar`) entries instead of raising `AttributeError`, because the function is called from the meeting path where an exception would cost a decision.
+
+### D-15: SHOCK percentile comparison is inclusive
+- **Decision**: SHOCK triggers when the current 1h ATR% is **greater than or equal to** the configured percentile of the trailing distribution. The boundary is inclusive because SHOCK is a warning-only label: erring toward flagging a shock is the conservative direction, and it never blocks a trade.
+
+### D-16: Scanner composite ranking formula
+- **Decision**: the rank score is `0.40 × volume_score + 0.25 × atr_score + 0.20 × spread_score + 0.15 × trend_score`, where each component is percentile-normalised and clamped to `[0, 1]`. Ties break by 24h quote volume (descending) and then by symbol (ascending), which makes the ordering a **total order** and therefore deterministic and independent of input mapping order. The weights are configuration values (`SCANNER_WEIGHT_*`), and the rationale for each weight is recorded in the module docstring.
+
+### D-17: Volume profile bucket assignment and value area growth
+- **Decision**: each bar's **entire** volume is assigned to the single bucket containing its typical price `(high + low + close) / 3`. This preserves the POC clusters that make the profile useful; distributing volume across the bar's range was rejected because it smears the POC and makes the level unusable as a trade reference. The 70% value area grows outward from the POC one bucket at a time, always toward the heavier neighbour.
+
+### D-18: Chart renderer bar cap
+- **Decision**: the renderer draws at most approximately `plot_width / 2` bars (≈500 at 1280 px) to keep every candle at least two pixels wide. The cap is documented in the docstring and in the returned `ChartRenderResult.rendered_bars` field so a caller never silently believes it is seeing all 3000 bars. Every price accepted by the renderer is coerced through `to_decimal`, so a hand-built plan carrying plain `int`s renders instead of raising — a rendering failure must never take down the engine that is protecting a live position.
+
+### D-19: PAPER mark price and the "no depth" flattening fallback
+- **Decision**: the PAPER book's mark price is the order-book mid when a book exists, otherwise the last trade print. A marketable order with **no book at all is rejected** ("refusing to invent a PAPER fill"), because inventing a price would silently fabricate profit. The one exception is an *exit*: the kill switch and stop-failure path may close at the last known mark, because a flattening operation must terminate rather than spin forever while the operator believes the kill switch worked. That fallback is recorded on the fill as `synthetic: true`.

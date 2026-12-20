@@ -215,6 +215,58 @@ def test_stream_to_category_map(stream: str, category: str) -> None:
             guard.assert_stream_category(stream, other)
 
 
+@pytest.mark.parametrize(
+    "stream,category",
+    [
+        # Real Binance names: <symbol>@<type>[@<param>]
+        ("btcusdt@bookTicker", "public"),
+        ("btcusdt@depth@100ms", "public"),
+        ("btcusdt@depth20@100ms", "public"),
+        ("btcusdt@depth50", "public"),
+        ("btcusdt@aggTrade", "market"),
+        ("btcusdt@markPrice@1s", "market"),
+        ("btcusdt@kline_15m", "market"),
+        ("btcusdt@kline_1h", "market"),
+        ("btcusdt@ticker", "market"),
+        ("btcusdt@forceOrder", "market"),
+        # All-market forms
+        ("!markPrice@arr@1s", "market"),
+        ("!bookTicker", "public"),
+        ("!ticker@arr", "market"),
+        # Bare types
+        ("bookTicker", "public"),
+        ("aggTrade", "market"),
+        # User-data events are SCREAMING_SNAKE_CASE and must not be split
+        ("ACCOUNT_UPDATE", "private"),
+        ("ORDER_TRADE_UPDATE", "private"),
+        ("ALGO_UPDATE", "private"),
+        ("listenKeyExpired", "private"),
+        ("MARGIN_CALL", "private"),
+        ("ACCOUNT_CONFIG_UPDATE", "private"),
+    ],
+)
+def test_real_binance_stream_names_route_correctly(stream: str, category: str) -> None:
+    """Regression: a naive ``split("@")[0]`` returned the *symbol*.
+
+    That bug silently routed every ``public`` subscription to the ``market``
+    default, which would have made ``bookTicker``/``depth`` subscriptions raise
+    while looking correct in review.
+    """
+    guard = HostGuard(NeeldeskEnv.DEMO)
+    assert guard.required_category(stream) == category
+    guard.assert_stream_category(stream, category)
+
+
+def test_stream_type_extraction() -> None:
+    assert HostGuard.stream_type("btcusdt@bookTicker") == "bookTicker"
+    assert HostGuard.stream_type("btcusdt@depth@100ms") == "depth"
+    assert HostGuard.stream_type("btcusdt@kline_15m") == "kline"
+    assert HostGuard.stream_type("!markPrice@arr@1s") == "markPrice"
+    assert HostGuard.stream_type("bookTicker") == "bookTicker"
+    assert HostGuard.stream_type("ACCOUNT_UPDATE") == "ACCOUNT_UPDATE"
+    assert HostGuard.stream_type("") == ""
+
+
 def test_mixed_category_subscription_is_refused() -> None:
     """Streams from different categories cannot share one connection."""
     guard = HostGuard(NeeldeskEnv.DEMO)

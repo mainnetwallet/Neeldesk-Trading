@@ -26,7 +26,6 @@ import { PriceStrip } from '../components/PriceStrip';
 import { SessionPnl } from '../components/SessionPnl';
 import { StrategyMatrix } from '../components/StrategyMatrix';
 import { TradeTape } from '../components/TradeTape';
-import { LoadingState } from '../components/primitives';
 
 type State = 'loading' | 'ready' | 'empty' | 'error';
 
@@ -314,10 +313,6 @@ export function DeskPage({ activeBook, socketStatus }: DeskPageProps) {
     : store.statusError
       ? 'error'
       : 'loading';
-
-  if (!store.status && store.statusError === null && strip.state === 'loading' && chart.state === 'loading') {
-    return <LoadingState label="Loading desk" />;
-  }
 
   return (
     <div className="desk-grid p-0.5 h-full min-h-0 max-[480px]:h-auto" data-testid="desk-grid">

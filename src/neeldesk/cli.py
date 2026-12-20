@@ -2165,236 +2165,109 @@ def cmd_status(args: argparse.Namespace, console: Console) -> int:
 
 
 def cmd_preflight(args: argparse.Namespace, console: Console) -> int:
-    """Read-only preflight.  Never places, cancels or modifies anything."""
+    """Read-only preflight via :class:`neeldesk.services.preflight.Preflight`.
+
+    The authoritative implementation lives in ``neeldesk.services.preflight``;
+    this command wires it to the CLI, prints the outcome and persists the result
+    (with the configuration hash) so the LIVE gate can verify recency and an
+    unchanged configuration.  **No order is ever placed, modified or cancelled.**
+    """
     console.heading("NEELDESK preflight (read-only)")
     settings = load_settings(console=console)
     settings = apply_database_url_override(settings, database_url_override(args))
-    config_hash = settings.config_hash()
-    checks: list[dict[str, Any]] = []
-    started = utc_now_iso()
 
-    def record(name: str, ok: bool, detail: str, critical: bool = True) -> None:
-        checks.append({"check": name, "ok": bool(ok), "detail": detail, "critical": critical})
-        marker = "[ok]" if ok else ("[fail]" if critical else "[warn]")
-        console.plain(f"{marker} {name}: {detail}")
-
-    # 1. Configuration.
     try:
-        record(
-            "config",
-            True,
-            f"loaded env={settings.neeldesk_env.value} instance={settings.instance_id} "
-            f"hash={config_hash[:16]}…",
-        )
-    except Exception as exc:  # pragma: no cover - load_settings already raised
-        record("config", False, _short_error(exc))
+        from neeldesk.services.preflight import Preflight
+    except Exception as exc:  # pragma: no cover - module always present
+        console.fail(f"neeldesk.services.preflight is unavailable: {_short_error(exc)}")
+        return EXIT_FAILURE
 
-    # 2. Host guard self-check: prove the allowlist is active in this process.
+    console.info(
+        "Checks: environment, host guard, database, config integrity, prompts, "
+        "exchange clock, account permissions, model availability, kill switch, "
+        "safety self-test."
+    )
+    console.warn("This run is strictly read-only: no order is placed or modified.")
+
+    rest_client: Any = None
     try:
-        from neeldesk.exchange.guard import (
-            HostGuard,
-            MainnetWriteBlockedError,
-            UnknownHostError,
-        )
-
-        guard = HostGuard(
-            settings.neeldesk_env,
-            strict=settings.host_guard_strict,
-            permit_mainnet_readonly=settings.host_guard_permit_mainnet_readonly,
-        )
-        guard.check_rest(settings.binance_rest_url, "GET")
-        blocked = False
-        if not settings.neeldesk_env.allows_mainnet_writes:
-            try:
-                guard.check_rest("https://fapi.binance.com/fapi/v1/order", "POST")
-            except MainnetWriteBlockedError:
-                blocked = True
+        if args.skip_exchange:
+            console.info("--skip-exchange: exchange and account reads will be skipped.")
+            rest_client = None
         else:
-            blocked = True  # prod is allowed to write by design
-        try:
-            guard.check_rest("https://evil.example.com/fapi/v1/order", "POST")
-            unknown_blocked = False
-        except UnknownHostError:
-            unknown_blocked = True
-        record(
-            "host_guard",
-            blocked and unknown_blocked,
-            f"allowlist active for {settings.neeldesk_env.value}; "
-            f"mainnet-write-blocked={blocked}; unknown-host-blocked={unknown_blocked}",
-        )
+            from neeldesk.exchange.rest import BinanceFuturesRest
+
+            rest_client = BinanceFuturesRest(settings)
+        preflight = Preflight(settings, rest=rest_client)
+        result = asyncio.run(preflight.run())
     except Exception as exc:
-        record("host_guard", False, f"host guard self-check failed: {_short_error(exc)}")
+        console.fail(f"Preflight crashed: {exc.__class__.__name__}: {_short_error(exc)}")
+        if getattr(args, "verbose", False):
+            import traceback
 
-    # 3. Database connectivity.
-    async def _db_checks() -> None:
-        from neeldesk.db import create_engine, probe_database
-        from neeldesk.db.migrations import SCHEMA_VERSION
+            traceback.print_exc(file=sys.stderr)
+        return EXIT_PREFLIGHT_FAILED
+    finally:
+        if rest_client is not None:
+            try:
+                asyncio.run(rest_client.aclose())
+            except Exception:  # pragma: no cover - cleanup
+                pass
 
-        engine = create_engine(settings, pool=False)
-        try:
-            info = await probe_database(engine)
-            record(
-                "database",
-                True,
-                f"{info.backend} {info.server_version} db={info.database} "
-                f"timescaledb={'yes' if info.timescaledb else 'no'}",
-            )
-        finally:
-            await engine.dispose()
-        version = await schema_version_of(settings)
-        record(
-            "schema_version",
-            version == SCHEMA_VERSION,
-            f"database schema_version={version}, code expects {SCHEMA_VERSION}",
+    payload = result.to_dict()
+    payload["run_at"] = payload.get("started_at")
+    payload["read_only"] = True
+    payload["placed_orders"] = False
+    payload["exit_code"] = EXIT_OK if result.passed else EXIT_PREFLIGHT_FAILED
+
+    # Human-readable report.
+    for check in result.checks:
+        status = check.status.value if hasattr(check.status, "value") else str(check.status)
+        marker = {"PASS": "[ok]", "WARN": "[warn]", "SKIP": "[info]", "FAIL": "[fail]"}.get(
+            status.upper(), "[info]"
+        )
+        console.plain(f"{marker} {check.check}: {check.detail}")
+        remediation = getattr(check, "remediation", "") or ""
+        if remediation and status.upper() == "FAIL":
+            console.plain(f"        fix: {remediation}")
+
+    if result.self_test:
+        self_ok = bool(result.self_test.get("ok"))
+        total = len(result.self_test.get("checks", []))
+        marker = "[ok]" if self_ok else "[fail]"
+        console.plain(
+            f"{marker} safety_self_test: deterministic assertions "
+            f"({'all passed' if self_ok else 'FAILED'}, {total} checks)"
         )
 
-    try:
-        asyncio.run(_db_checks())
-    except Exception as exc:
-        record("database", False, f"database unreachable: {_short_error(exc)}")
+    console.plain("")
+    console.plain(f"Summary: {result.summary()}")
 
-    # 4. Exchange clock + exchangeInfo filter load (read-only GETs).
-    exchange_ok = False
-    if args.skip_exchange:
-        record("exchange", True, "skipped (--skip-exchange)", critical=False)
-        exchange_ok = True
-    elif not (settings.binance_api_key and settings.binance_api_secret):
-        record(
-            "exchange",
-            False,
-            "BINANCE_API_KEY/BINANCE_API_SECRET are empty, so the exchange clock and "
-            "filter load cannot be verified.",
-        )
-    else:
-        try:
-            result = asyncio.run(_exchange_checks(settings))
-            exchange_ok = bool(result.get("ok"))
-            record(
-                "exchange",
-                exchange_ok,
-                f"clock offset {result.get('offset_ms')}ms; {result.get('symbols')} symbols "
-                f"from exchangeInfo; min_order_notional for "
-                f"{settings_ref_symbol(settings)}={result.get('min_notional')}",
-            )
-        except Exception as exc:
-            record("exchange", False, f"exchange read failed: {_short_error(exc)}")
-
-    # 5. Account balance & permissions (READ-ONLY).
-    if args.skip_exchange:
-        record("account", True, "skipped (--skip-exchange)", critical=False)
-    elif not (settings.binance_api_key and settings.binance_api_secret):
-        record("account", False, "no API credentials configured; account read is unavailable.")
-    else:
-        try:
-            account = asyncio.run(_account_read_only(settings))
-            record("account", bool(account.get("ok")), str(account.get("detail")))
-        except Exception as exc:
-            record("account", False, f"account read failed: {_short_error(exc)}")
-
-    # 6. Model availability (read-only).
-    if args.skip_ai:
-        record("ai_model", True, "skipped (--skip-ai)", critical=False)
-    elif not settings.openai_api_key:
-        record(
-            "ai_model",
-            False,
-            "OPENAI_API_KEY is empty; the 11-agent meeting cannot run.",
-            critical=False,
-        )
-    else:
-        try:
-            model = asyncio.run(_model_check(settings))
-            record("ai_model", bool(model.get("ok")), str(model.get("detail")), critical=False)
-        except Exception as exc:
-            record("ai_model", False, f"model probe failed: {_short_error(exc)}", critical=False)
-
-    # 7. Deterministic safety self-test (no network).
-    try:
-        from neeldesk.execution.validator import OrderValidator
-
-        result = OrderValidator(
-            max_data_age_seconds=settings.max_data_age_seconds,
-            max_spread_bps=settings.max_spread_bps,
-            margin_buffer_pct=settings.margin_fee_buffer_pct,
-            stop_retry_attempts=settings.stop_retry_attempts,
-        ).self_test()
-        ok = bool(result.get("ok"))
-        record(
-            "safety_self_test",
-            ok,
-            f"{sum(1 for c in result.get('checks', []) if c.get('ok'))}"
-            f"/{len(result.get('checks', []))} deterministic safety assertions passed",
-        )
-        checks[-1]["self_test"] = result
-    except Exception as exc:
-        record("safety_self_test", False, f"self-test raised: {_short_error(exc)}")
-
-    passed = all(c["ok"] for c in checks if c["critical"])
-    payload = {
-        "passed": passed,
-        "run_at": started,
-        "finished_at": utc_now_iso(),
-        "config_hash": config_hash,
-        "env": settings.neeldesk_env.value,
-        "instance_id": settings.instance_id,
-        "code_version": CODE_VERSION,
-        "read_only": True,
-        "placed_orders": False,
-        "checks": checks,
-        "exit_code": EXIT_OK if passed else EXIT_PREFLIGHT_FAILED,
-    }
-
-    # Persist so LIVE gating can verify hash + recency (best effort).
+    # Persist for LIVE gating (on disk + in the database when reachable).
     try:
         _write_json_private(Path.cwd() / PREFLIGHT_RESULT_FILE, payload)
         console.debug(f"preflight result written to {PREFLIGHT_RESULT_FILE}")
     except OSError as exc:  # pragma: no cover
         console.warn(f"Could not persist the preflight result: {_short_error(exc)}")
-
-    # Also record it in the database when one is reachable.
     try:
         asyncio.run(_store_preflight(settings, payload))
     except Exception as exc:
         console.debug(f"preflight DB record skipped: {_short_error(exc)}")
 
-    # --json owns stdout so the document stays a single parseable JSON value.
     if args.json:
         emit_json(payload)
     console.plain("")
-    if passed:
+    if result.passed:
         console.ok(
-            f"Preflight PASSED. config_hash={config_hash} (valid for "
+            f"Preflight PASSED. config_hash={result.config_hash} (valid for "
             f"{settings.preflight_validity_hours}h). No order was placed."
         )
     else:
-        failed = [c["check"] for c in checks if not c["ok"] and c["critical"]]
-        console.fail(f"Preflight FAILED. Failing checks: {', '.join(failed)}")
-    return EXIT_OK if passed else EXIT_PREFLIGHT_FAILED
-
-
-def settings_ref_symbol(settings) -> str:  # pragma: no cover - trivial
-    from neeldesk.config import REFERENCE_MIN_ORDER_SNAPSHOT
-
-    return next(iter(REFERENCE_MIN_ORDER_SNAPSHOT), "BTCUSDT")
-
-
-async def _exchange_checks(settings) -> dict[str, Any]:
-    """Read-only exchange clock sync + ``exchangeInfo`` filter load."""
-    from neeldesk.data import exchange_probe
-
-    return await exchange_probe.probe_exchange(settings)
-
-
-async def _account_read_only(settings) -> dict[str, Any]:
-    from neeldesk.data import exchange_probe
-
-    return await exchange_probe.read_account_readonly(settings)
-
-
-async def _model_check(settings) -> dict[str, Any]:
-    from neeldesk.data import exchange_probe
-
-    return await exchange_probe.probe_model(settings)
+        failed = ", ".join(c.check for c in result.failures)
+        console.fail(f"Preflight FAILED. Blocking checks: {failed}")
+        if result.error:
+            console.plain(f"        error: {result.error}")
+    return EXIT_OK if result.passed else EXIT_PREFLIGHT_FAILED
 
 
 async def _store_preflight(settings, payload: dict[str, Any]) -> None:

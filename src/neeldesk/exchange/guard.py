@@ -314,10 +314,68 @@ class HostGuard:
         )
 
     # -- stream routing ----------------------------------------------------
+    #: Stream types that carry an underscore suffix which is *part of the name*
+    #: rather than a parameter (`kline_15m` splits, `ACCOUNT_UPDATE` does not).
+    _UNDERSCORE_PARAM_PREFIXES: Final[tuple[str, ...]] = ("kline",)
+
+    @classmethod
+    def stream_type(cls, stream_name: str) -> str:
+        """Extract the stream *type* token from a Binance stream name.
+
+        Binance stream names come in four shapes and the type is never the first
+        ``@``-separated token when a symbol is present:
+
+        ============================  ==================
+        name                          type token
+        ============================  ==================
+        ``btcusdt@bookTicker``        ``bookTicker``
+        ``btcusdt@depth@100ms``       ``depth``
+        ``btcusdt@kline_15m``         ``kline``
+        ``!markPrice@arr@1s``         ``markPrice``
+        ``bookTicker``                ``bookTicker``
+        ``ACCOUNT_UPDATE``            ``ACCOUNT_UPDATE``
+        ============================  ==================
+
+        A naive ``split("@", 1)[0]`` returns the *symbol* for the common
+        ``<symbol>@<type>`` form, which silently routes every ``public``
+        subscription to the ``market`` default.  That is exactly the bug this
+        helper exists to prevent, so the parsing lives here — in the guard —
+        rather than in each caller.
+
+        User-data event names are ``SCREAMING_SNAKE_CASE`` and must be returned
+        whole: ``ACCOUNT_UPDATE`` is one name, not ``ACCOUNT``.  Only stream
+        types with a documented parameter suffix (``kline_15m``) are split.
+        """
+        name = stream_name.strip()
+        if not name:
+            return ""
+
+        def strip_param(token: str) -> str:
+            for prefix in cls._UNDERSCORE_PARAM_PREFIXES:
+                if token.lower().startswith(f"{prefix}_"):
+                    return prefix
+            return token
+
+        parts = name.split("@")
+        first = parts[0].lstrip("!")
+        # If the first token is itself a known stream type then the name has no
+        # symbol: "depth@100ms" is the depth stream with a parameter, not a
+        # symbol called "depth".
+        if strip_param(first) in STREAM_CATEGORY:
+            return strip_param(first)
+        # The all-market form starts with "!": "!markPrice@arr@1s" -> "markPrice".
+        if name.startswith("!"):
+            return strip_param(first)
+        # "<symbol>@<type>[...]" -> the second token is the type.
+        if len(parts) >= 2:
+            return strip_param(parts[1])
+        # A bare symbol carries only public data anyway.
+        return strip_param(first)
+
     def required_category(self, stream_name: str) -> str:
         """Return the routed category a stream must use."""
-        base = stream_name.split("@", 1)[0]
-        return STREAM_CATEGORY.get(base, "market")
+        token = self.stream_type(stream_name)
+        return STREAM_CATEGORY.get(token, "market")
 
     def assert_stream_category(self, stream_name: str, category: str) -> None:
         required = self.required_category(stream_name)

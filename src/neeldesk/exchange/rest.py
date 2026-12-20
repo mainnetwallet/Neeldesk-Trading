@@ -742,10 +742,12 @@ class BinanceFuturesRest:
     ) -> tuple[str, str | None]:
         """Return ``(query_string, body)`` for one attempt.
 
-        Unsigned GETs put everything in the query string.  Signed calls put the
-        signed form body on writes so that neither the secret nor the signature
-        ever appears in a URL, and in the query string for reads (which have no
-        body).
+        Unsigned GETs put everything in the query string.  Signed **writes** put the
+        signed form body in the request body so neither the signature nor the API
+        secret appears in a URL (Binance requires signed GETs to carry the signature
+        in the query string, and a GET cannot hide it in a body).  In both cases the
+        ``X-MBX-APIKEY`` header carries the key and the secret itself is only ever
+        used as the HMAC key — it is never transmitted in any form.
         """
         if not signed:
             return (urlencode(params) if params else ""), None
