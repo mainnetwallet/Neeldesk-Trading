@@ -1519,6 +1519,7 @@ export function mockAgents(): AgentsResponse {
     tokens_in: 0,
     tokens_out: 0,
     active_calls: 0,
+    waiting_on: [],
     ...over,
   });
   const agents: AgentRow[] = [
@@ -1543,6 +1544,8 @@ export function mockAgents(): AgentsResponse {
     row('bull', 'Bull Advocate', 'Argues the strongest LONG case'),
     row('bear', 'Bear Advocate', 'Argues the strongest SHORT case'),
     row('head_trader', 'Head Trader', 'Deciding vote and trade plan', {
+      status: 'waiting', task: 'Waiting for Bull Advocate, Bear Advocate', symbol: 'BTCUSDT',
+      meeting_id: 'mtg_demo', busy_since: iso(4), waiting_on: ['bull', 'bear'],
       last_action: 'Final vote LONG', last_at: iso(300), calls: 2,
     }),
     row('critic', 'Critic', 'Pre-mortem and hard veto', {
@@ -1564,5 +1567,5 @@ export function mockAgents(): AgentsResponse {
     { seq: 2, at: iso(300), role: 'head_trader', kind: 'done', text: 'Answered head trader vote on ETHUSDT', symbol: 'ETHUSDT', meeting_id: 'mtg_prev' },
     { seq: 1, at: iso(310), role: 'scanner', kind: 'note', text: 'Proposed ETHUSDT S2', symbol: 'ETHUSDT', meeting_id: 'mtg_prev' },
   ];
-  return { as_of: new Date(now).toISOString(), working: 2, agents, events };
+  return { as_of: new Date(now).toISOString(), working: 2, waiting: 1, agents, events };
 }

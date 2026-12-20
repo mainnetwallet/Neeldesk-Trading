@@ -17,6 +17,7 @@ const STALE_MS = 3 * POLL_MS + 1_000;
 
 const STATUS_LABEL: Record<string, string> = {
   working: 'working',
+  waiting: 'waiting',
   idle: 'idle',
   error: 'error',
 };
@@ -74,6 +75,7 @@ export function AgentsPage({ onNavigate }: AgentsPageProps) {
 
   const stale = lastOk !== null && now - lastOk > STALE_MS;
   const working = agents.filter((a) => a.status === 'working').length;
+  const waiting = agents.filter((a) => a.status === 'waiting').length;
   const state = data === null ? (error ? 'error' : 'loading') : agents.length === 0 ? 'empty' : 'ready';
 
   return (
@@ -83,7 +85,11 @@ export function AgentsPage({ onNavigate }: AgentsPageProps) {
     >
       <Panel
         title="Agents"
-        subtitle={data ? `${working} working · ${agents.length} on the desk` : undefined}
+        subtitle={
+          data
+            ? `${working} working${waiting > 0 ? ` · ${waiting} waiting` : ''} · ${agents.length} on the desk`
+            : undefined
+        }
         state={state}
         errorText={error}
         emptyText="The engine is not running, so there are no agents yet"
@@ -106,6 +112,7 @@ export function AgentsPage({ onNavigate }: AgentsPageProps) {
             <AgentCard
               key={agent.role}
               agent={agent}
+              names={names}
               now={now}
               selected={selected === agent.role}
               onSelect={() => setSelected((cur) => (cur === agent.role ? null : agent.role))}
@@ -145,16 +152,21 @@ export function AgentsPage({ onNavigate }: AgentsPageProps) {
 
 function AgentCard({
   agent,
+  names,
   now,
   selected,
   onSelect,
 }: {
   agent: AgentRow;
+  /** Role id → display name, to say who an agent is waiting for. */
+  names: Map<string, string>;
   now: number;
   selected: boolean;
   onSelect: () => void;
 }) {
-  const busyFor = agent.status === 'working' ? ageSeconds(agent.busy_since, now) : null;
+  const busyFor =
+    agent.status === 'working' || agent.status === 'waiting' ? ageSeconds(agent.busy_since, now) : null;
+  const waitingFor = agent.waiting_on.map((role) => names.get(role) ?? role);
   const lastAge = ageSeconds(agent.last_at, now);
   const tokens = agent.tokens_in + agent.tokens_out;
 
@@ -173,7 +185,15 @@ function AgentCard({
         <span className="agent-dot" data-status={agent.status} aria-hidden="true" />
         <span className="text-[12px] text-ink truncate">{agent.name}</span>
         <Tag
-          kind={agent.status === 'working' ? 'paper' : agent.status === 'error' ? 'short' : 'neutral'}
+          kind={
+            agent.status === 'working'
+              ? 'paper'
+              : agent.status === 'waiting'
+                ? 'warn'
+                : agent.status === 'error'
+                  ? 'short'
+                  : 'neutral'
+          }
           title={agent.job}
         >
           {STATUS_LABEL[agent.status] ?? agent.status}
@@ -181,7 +201,12 @@ function AgentCard({
         {busyFor !== null ? <span className="label-b ml-auto num">{formatAge(busyFor)}</span> : null}
       </span>
 
-      {agent.status === 'working' ? (
+      {agent.status === 'waiting' ? (
+        <span className="block mt-0.5 text-[11.5px] text-ink" data-testid={`agent-waiting-${agent.role}`}>
+          Waiting for {waitingFor.join(', ')}
+          {agent.symbol ? <span className="num text-ink2"> · {agent.symbol}</span> : null}
+        </span>
+      ) : agent.status === 'working' ? (
         <span className="block mt-0.5 text-[11.5px] text-ink">
           {agent.task ?? 'working'}
           {agent.symbol ? <span className="num text-ink2"> · {agent.symbol}</span> : null}

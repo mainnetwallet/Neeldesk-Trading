@@ -1012,7 +1012,7 @@ export interface AsyncResource<T> {
 /* Agents (live activity)                                              */
 /* ------------------------------------------------------------------ */
 
-export type AgentStatus = 'idle' | 'working' | 'error';
+export type AgentStatus = 'idle' | 'working' | 'waiting' | 'error';
 
 export interface AgentRow {
   role: string;
@@ -1032,6 +1032,8 @@ export interface AgentRow {
   tokens_in: number;
   tokens_out: number;
   active_calls: number;
+  /** Roles this agent asked a question and is waiting on; empty unless `status` is `waiting`. */
+  waiting_on: string[];
 }
 
 export interface AgentEvent {
@@ -1048,6 +1050,8 @@ export interface AgentEvent {
 export interface AgentsResponse {
   as_of: ISODate;
   working: number;
+  /** Agents blocked on a teammate's answer. */
+  waiting: number;
   agents: AgentRow[];
   events: AgentEvent[];
 }

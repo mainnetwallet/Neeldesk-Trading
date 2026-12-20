@@ -197,3 +197,9 @@ category of mistake worth avoiding again.
 - **Deliberate trade-off**: two analysts pre-voting NO_TRADE ends the meeting (`MEETING_EARLY_EXIT`). A flip after debate is theoretically possible in the classic protocol; the dynamic one gives that up to save the calls. Strictly fewer trades, never more risk. `classic` mode restores the old behaviour.
 - **Related defect fixed**: `_make_strict` removed `$defs` before collecting them, so every nested object (`trigger`, `take_profits` items, and the new `asks`) reached the model as an empty `{}`. Definitions are now collected first.
 - **Changes the preflight hash**: the prompt fingerprint now covers the teamwork rules and the roster, so a stored preflight result is invalidated and must be re-run before LIVE.
+
+### D-32: an agent waits for a teammate for a bounded time, and the dashboard shows the wait
+- **Defect**: in the dynamic desk an asker waited for its teammate with no limit other than the whole meeting deadline, so one slow or stuck teammate could burn the entire meeting (and end it as `NO_TRADE`) for an answer that was only optional. The Agents page also gave no sign that an agent was blocked on another: the asker showed `idle` while the teammate worked.
+- **Decision**: every ask has its own timeout (`MEETING_ASK_TIMEOUT_SECONDS`, default 180). On expiry the ask is declined with the reason, the asker keeps its own report and the meeting continues. The meeting deadline is checked first, so it still ends the meeting exactly as before. The tracker gained a `waiting` status with `waiting_on`, set when an ask starts and always cleared in a `finally`.
+- **What did not change**: no gate, quorum, veto or prompt. The system prompts and teamwork rules are untouched, so the prompt fingerprint and any stored preflight result stay valid.
+

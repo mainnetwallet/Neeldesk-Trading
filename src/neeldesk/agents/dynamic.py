@@ -116,6 +116,7 @@ class DynamicMeetingRunner(MeetingRunner):
         max_parallel: int = 2,
         max_calls: int = 20,
         max_ask_depth: int = 2,
+        ask_timeout_seconds: float = 180.0,
         max_chair_rounds: int = 2,
         max_asks_per_agent: int = 3,
         early_exit_no_trade: bool = True,
@@ -126,6 +127,7 @@ class DynamicMeetingRunner(MeetingRunner):
         self.max_parallel = max(1, min(int(max_parallel), 6))
         self.max_calls = max(int(max_calls), self.RESERVED_CALLS)
         self.max_ask_depth = max(0, min(int(max_ask_depth), 3))
+        self.ask_timeout_seconds = max(0.05, float(ask_timeout_seconds))
         self.max_chair_rounds = max(1, min(int(max_chair_rounds), 3))
         self.max_asks_per_agent = max(1, int(max_asks_per_agent))
         self.early_exit_no_trade = bool(early_exit_no_trade)
@@ -610,7 +612,12 @@ class DynamicMeetingRunner(MeetingRunner):
         key = (ask.to, " ".join(ask.task.lower().split())[:200])
         existing = desk.served.get(key)
         if existing is not None:
-            return replace(await existing, asker=asker, ask=ask, reused=True)
+            self._wait_begin(request, asker, ask.to)
+            try:
+                served = await existing
+            finally:
+                self._wait_end(asker, ask.to)
+            return replace(served, asker=asker, ask=ask, reused=True)
         future: asyncio.Future[_Served] = asyncio.ensure_future(
             self._serve_new(request, outcome, desk, asker, ask, depth, chain)
         )
@@ -636,9 +643,25 @@ class DynamicMeetingRunner(MeetingRunner):
             f"asks {ask.to}: {ask.task[:300]}",
             {"from": asker, "to": ask.to, "task": ask.task, "why": ask.why},
         )
+        self._wait_begin(request, asker, ask.to)
         try:
-            reply = await self._consult(request, outcome, desk, asker, ask, depth, chain)
-        except (asyncio.TimeoutError, asyncio.CancelledError, MeetingCancelledError):
+            reply = await asyncio.wait_for(
+                self._consult(request, outcome, desk, asker, ask, depth, chain),
+                timeout=self.ask_timeout_seconds,
+            )
+        except asyncio.TimeoutError:
+            if _remaining(request.deadline_at) <= 1.0:
+                raise  # the meeting itself ran out of time, not just this teammate
+            reason = (
+                f"{ask.to} did not answer within {self.ask_timeout_seconds:g}s; "
+                "carry on without it"
+            )
+            self._add(outcome, "code", MeetingPhase.CONSULT, depth, f"{asker} -> {ask.to}: {reason}")
+            if self.activity is not None:
+                self.activity.note(asker, f"Gave up waiting for {ask.to}: {reason}",
+                                   symbol=request.symbol, meeting_id=request.meeting_id)
+            return _Served(asker=asker, ask=ask, declined=reason)
+        except (asyncio.CancelledError, MeetingCancelledError):
             raise
         except _BudgetSpent:
             reason = "the meeting's optional call budget is spent"
@@ -649,12 +672,23 @@ class DynamicMeetingRunner(MeetingRunner):
             logger.warning("Consult %s -> %s failed: %s", asker, ask.to, exc)
             self._add(outcome, "code", MeetingPhase.CONSULT, depth, f"{asker} -> {ask.to}: {reason}")
             return _Served(asker=asker, ask=ask, declined=reason)
+        finally:
+            self._wait_end(asker, ask.to)
         self._add(
             outcome, ask.to, MeetingPhase.CONSULT, depth, reply.answer[:600],
             {"from": asker, "to": ask.to, "answering": asker, "status": reply.status,
              "confidence": reply.confidence, "cited_fields": reply.cited_fields},
         )
         return _Served(asker=asker, ask=ask, reply=reply)
+
+    def _wait_begin(self, request: MeetingRequest, asker: str, to: str) -> None:
+        """Show on the dashboard that ``asker`` is waiting for ``to``."""
+        if self.activity is not None:
+            self.activity.asked(asker, to, symbol=request.symbol, meeting_id=request.meeting_id)
+
+    def _wait_end(self, asker: str, to: str) -> None:
+        if self.activity is not None:
+            self.activity.answered(asker, to)
 
     def _refusal(self, desk: _Desk, asker: str, ask: AgentAsk, chain: tuple[str, ...]) -> str:
         ok, why = self.roster.can_ask(ask.to)
