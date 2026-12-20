@@ -69,14 +69,15 @@ The last line must print `Python 3.12.x`. `setup` reuses this `.venv`.
 
 ```bash
 cp .env.example .env
+sed -i 's#^DATABASE_URL=.*#DATABASE_URL=sqlite+aiosqlite:///./neeldesk.db#' .env
 nano .env
 ```
 
-Change these lines (save in nano with `Ctrl+O`, `Enter`, then `Ctrl+X`):
+The `sed` line sets `DATABASE_URL` to SQLite for you, so leave that line alone. In nano,
+change these lines (save with `Ctrl+O`, `Enter`, then `Ctrl+X`):
 
 | Line | Set it to |
 |---|---|
-| `DATABASE_URL` | `sqlite+aiosqlite:///./neeldesk.db` |
 | `DASHBOARD_ADMIN_PASSWORD` | your own password |
 | `SESSION_SECRET_KEY` | a long random string (make one with `head -c 32 /dev/urandom \| od -An -tx1 \| tr -d ' \n'`) |
 | `BINANCE_API_KEY` / `BINANCE_API_SECRET` | your **demo/testnet** key |

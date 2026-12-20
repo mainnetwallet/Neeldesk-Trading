@@ -51,14 +51,16 @@ uv venv --python 3.12 .venv
 ```bash
 cp .env.example .env
 chmod 600 .env
+sed -i 's#^DATABASE_URL=.*#DATABASE_URL=sqlite+aiosqlite:///./neeldesk.db#' .env
 nano .env
 ```
 
-Change these lines (save in nano with `Ctrl+O`, `Enter`, then `Ctrl+X`):
+The `sed` line sets `DATABASE_URL` to SQLite for you (fine for PAPER / demo), so leave
+that line alone. For LIVE you will switch it to PostgreSQL in step 1d. In nano, change
+these lines (save with `Ctrl+O`, `Enter`, then `Ctrl+X`):
 
 | Line | Set it to |
 |---|---|
-| `DATABASE_URL` | SQLite for a quick start: `sqlite+aiosqlite:///./neeldesk.db`. PostgreSQL for LIVE: see 1d. |
 | `DASHBOARD_ADMIN_PASSWORD` | your own password |
 | `SESSION_SECRET_KEY` | output of `openssl rand -hex 32` |
 | `BINANCE_API_KEY` / `BINANCE_API_SECRET` | your **demo/testnet** key first |

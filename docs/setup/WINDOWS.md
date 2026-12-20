@@ -45,14 +45,20 @@ cd Neeldesk-Trading
 
 ```powershell
 Copy-Item .env.example .env
+
+# Sets DATABASE_URL to SQLite for you (UTF-8 without BOM, safe on PowerShell 5.1)
+$p = Join-Path (Get-Location) ".env"
+$t = [IO.File]::ReadAllText($p, [Text.Encoding]::UTF8) -replace '(?m)^DATABASE_URL=.*$', 'DATABASE_URL=sqlite+aiosqlite:///./neeldesk.db'
+[IO.File]::WriteAllText($p, $t, (New-Object Text.UTF8Encoding($false)))
+
 notepad .env
 ```
 
-Change these lines and save:
+The block above sets `DATABASE_URL` to SQLite for you, so leave that line alone. In
+Notepad, change these lines and save:
 
 | Line | Set it to |
 |---|---|
-| `DATABASE_URL` | `sqlite+aiosqlite:///./neeldesk.db` |
 | `DASHBOARD_ADMIN_PASSWORD` | your own password |
 | `SESSION_SECRET_KEY` | a long random string (make one with `python -c "import secrets; print(secrets.token_hex(32))"`) |
 | `BINANCE_API_KEY` / `BINANCE_API_SECRET` | your **demo/testnet** key |
