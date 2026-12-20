@@ -257,12 +257,19 @@ def select_universe(
     max_spread_bps: Decimal | float | str,
     min_listing_days: int,
     now: datetime | None = None,
+    prices: Mapping[str, Decimal | float | str] | None = None,
 ) -> UniverseSelection:
     """Apply the hard universe filters and report every exclusion reason.
 
     ``now`` is injectable so listing age is a pure function of the inputs (the
     default is the current UTC instant).  Symbols present in ``filters`` but
     missing from ``tickers`` are excluded as having no price.
+
+    ``prices`` optionally overrides the price used for the *price-dependent*
+    checks (a positive last price is required; the symbol is otherwise excluded
+    as having no price).  The Scanner's own reference price is normally the
+    ticker's ``last_price``; an explicit map is what the live engine passes when
+    it holds a fresher mark price than the 24h ticker.
     """
     reference_now = now or datetime.now(tz=UTC)
     if reference_now.tzinfo is None:
@@ -290,11 +297,18 @@ def select_universe(
             continue
 
         raw_ticker = tickers.get(symbol, tickers.get(name))
-        if raw_ticker is None:
+        override_price = None
+        if prices:
+            override_price = prices.get(symbol, prices.get(name))
+        if raw_ticker is None and override_price is None:
             exclude(name, EXCLUSION_NO_PRICE)
             continue
-        ticker = _coerce_ticker(raw_ticker)
-        price = ticker.last_price
+        ticker = (
+            _coerce_ticker(raw_ticker)
+            if raw_ticker is not None
+            else Ticker24h(symbol=name, last_price=to_decimal(override_price))
+        )
+        price = to_decimal(override_price) if override_price is not None else ticker.last_price
         if price <= ZERO:
             exclude(name, EXCLUSION_NO_PRICE)
             continue
@@ -536,6 +550,7 @@ def build_rows(
     regimes: Mapping[str, Any] | None = None,
     signals_today: Mapping[str, Sequence[str]] | None = None,
     notes: Mapping[str, str] | None = None,
+    prices: Mapping[str, Decimal | float | str] | None = None,
     now: datetime | None = None,
     as_of: datetime | None = None,
     limit: int | None = None,
@@ -564,6 +579,12 @@ def build_rows(
     :func:`neeldesk.data.indicators.compute_indicator_bundle` and
     :func:`neeldesk.data.regime.classify_regime`).  Missing entries never
     fabricate a value: they lower the symbol's score and are named in ``notes``.
+
+    ``prices`` is the reference-price map used for the price-dependent maths
+    (``min_order_notional``, ``min_margin_at_1x`` and the row's ``last``).  It
+    overrides the ticker's ``last_price`` where present, and defaults to the
+    ticker price when absent, so a caller holding a fresher mark price than the
+    24h ticker can pass it without rebuilding the tickers.
 
     Rows are ordered by descending composite score, then descending 24h quote
     volume, then ascending symbol — a total order with no ties, so the ranking is
@@ -600,6 +621,7 @@ def build_rows(
         max_spread_bps=spread_ceiling,
         min_listing_days=listing_floor,
         now=reference_now,
+        prices=prices,
     )
 
     resolved_tickers = {
@@ -624,7 +646,8 @@ def build_rows(
     for symbol in selection.included:
         spec = filters[symbol]
         ticker = resolved_tickers[symbol]
-        price = ticker.last_price
+        override_price = (prices or {}).get(symbol, (prices or {}).get(symbol.upper()))
+        price = to_decimal(override_price) if override_price is not None else ticker.last_price
         regime_text = _regime_label((regimes or {}).get(symbol, (regimes or {}).get(symbol.upper())))
         atr_value = atr_values.get(symbol)
         adx_value = (adx_14 or {}).get(symbol, (adx_14 or {}).get(symbol.upper()))
