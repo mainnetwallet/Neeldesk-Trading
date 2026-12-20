@@ -336,6 +336,11 @@ class OrderRequest:
     position_side: PositionSide = "BOTH"
     time_in_force: str | None = None
     working_type: WorkingType = "MARK_PRICE"
+    #: Leverage the agent chose for this entry.  Used by the PAPER executor to
+    #: compute isolated margin and the liquidation price; ignored by LIVE, where
+    #: leverage is set on the symbol through ``POST /fapi/v1/leverage`` before
+    #: the order is sent.
+    leverage: int = 1
 
     def to_params(self) -> dict[str, str]:
         """Binance ``POST /fapi/v1/order`` parameters."""
@@ -377,6 +382,7 @@ class OrderRequest:
             "reduce_only": self.reduce_only,
             "close_position": self.close_position,
             "working_type": self.working_type,
+            "leverage": self.leverage,
         }
 
 
