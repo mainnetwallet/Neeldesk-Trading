@@ -629,6 +629,22 @@ def _run_tool(
 # --------------------------------------------------------------------------
 
 
+def _client_version_hint(detail: str) -> str:
+    """Explain the classic "client tools newer than the server" failure.
+
+    ``pg_dump``/``pg_restore`` newer than the server write SET commands an older
+    server rejects (``transaction_timeout`` needs PostgreSQL 17+).  The cure is
+    the client tools that match the server's major version.
+    """
+    if "unrecognized configuration parameter" in detail:
+        return (
+            " Hint: the pg_dump/pg_restore on PATH are newer than the database "
+            "server. Install the client tools for the server's major version "
+            "(e.g. postgresql-client-15 for a PostgreSQL 15 server) and retry."
+        )
+    return ""
+
+
 def _dump_postgres(settings: Settings, dest: Path) -> tuple[int, list[str]]:
     """Run ``pg_dump`` straight into ``dest``; return ``(bytes, warnings)``."""
     warnings: list[str] = []
@@ -980,6 +996,7 @@ def _restore_postgres(settings: Settings, plain_path: Path) -> list[str]:
             raise BackupError(
                 f"pg_restore failed with exit code {completed.returncode}: "
                 f"{_scrub(chr(10).join(fatal_lines[:5]), settings)}"
+                f"{_client_version_hint(chr(10).join(fatal_lines[:5]))}"
             )
         warnings.append(
             "pg_restore reported missing objects to drop (expected for a restore into "

@@ -215,3 +215,11 @@ def test_help_survives_a_legacy_codepage_stream() -> None:
     )
     assert result.returncode == 0, result.stderr.decode("utf-8", "replace")
     assert b"UnicodeEncodeError" not in result.stderr
+
+
+def test_pg_client_version_mismatch_gets_an_actionable_hint() -> None:
+    from neeldesk.services import backup
+
+    hint = backup._client_version_hint('ERROR:  unrecognized configuration parameter "transaction_timeout"')
+    assert "postgresql-client-15" in hint and "newer than the database server" in hint
+    assert backup._client_version_hint("some other failure") == ""

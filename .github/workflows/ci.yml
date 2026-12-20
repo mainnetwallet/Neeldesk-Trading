@@ -408,11 +408,17 @@ jobs:
         shell: bash
         run: pip install pyyaml pytest-timeout
 
-      - name: Install psql client for the diagnostics step
+      # The client tools must match the SERVER's major version (15). The distro
+      # default moves with the runner image (v18 on Ubuntu 26.04), and a newer
+      # pg_restore emits `SET transaction_timeout`, which a 15 server rejects.
+      - name: Install PostgreSQL 15 client tools (psql, pg_dump, pg_restore)
         shell: bash
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq postgresql-client
+          sudo apt-get install -y -qq postgresql-common
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y -qq postgresql-client-15
+          pg_dump --version
 
       - name: Wait for PostgreSQL and show its version
         shell: bash
