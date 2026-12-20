@@ -147,6 +147,9 @@ class EngineRuntime:
         self._candles: dict[tuple[str, str], list[Any]] = {}
         #: Last REST backfill time per ``(symbol, timeframe)`` (monotonic seconds).
         self._backfilled_at: dict[tuple[str, str], float] = {}
+        #: Scanner state: last meeting start per symbol and the running meeting tasks.
+        self._last_scan_meeting: dict[str, float] = {}
+        self._meeting_tasks: set[asyncio.Task[None]] = set()
         #: Highest leverage the exchange bracket allows, per symbol.
         self._bracket_max: dict[str, int] = {}
         #: Optional Telegram bot, wired by the CLI when a token is configured.
@@ -182,6 +185,8 @@ class EngineRuntime:
         self._jobs.append(asyncio.create_task(self._job_funding(), name="job-funding"))
         self._jobs.append(asyncio.create_task(self._job_candle_close(), name="job-candles"))
         self._jobs.append(asyncio.create_task(self._job_backfill(), name="job-backfill"))
+        if self.settings.agent_scan_enabled:
+            self._jobs.append(asyncio.create_task(self._job_scanner(), name="job-scanner"))
         self._jobs.append(asyncio.create_task(self._job_reconcile(), name="job-reconcile"))
 
         if self.ws is not None:
@@ -728,7 +733,48 @@ class EngineRuntime:
             "protection_ok": self.protection.allows_new_entry(Book.PAPER),
             "leverage_bracket_max": self._bracket_max.get(symbol),
             "setup": signal,
+            **self._market_summary(symbol),
         }
+
+    def _market_summary(self, symbol: str) -> dict[str, Any]:
+        """Recent 15m candles and simple stats so the analysts have something to read."""
+        bars = self._bars_for(symbol, "15m")
+        out: dict[str, Any] = {"bars_15m_available": len(bars)}
+        if not bars:
+            out["data_note"] = "No candle history is available yet; judge from price, spread and book only."
+            return out
+        recent = bars[-48:]
+        out["candles_15m"] = [
+            {
+                "t": b.time.isoformat(),
+                "o": format(b.open, "f"),
+                "h": format(b.high, "f"),
+                "l": format(b.low, "f"),
+                "c": format(b.close, "f"),
+                "v": format(b.volume, "f"),
+                "closed": b.closed,
+            }
+            for b in recent
+        ]
+        last = bars[-1].close
+        for label, back in (("change_pct_1h", 4), ("change_pct_4h", 16)):
+            if len(bars) > back and bars[-1 - back].close > ZERO:
+                out[label] = round(float((last - bars[-1 - back].close) / bars[-1 - back].close * 100), 3)
+        try:
+            from neeldesk.data.indicators import atr as atr_series
+            from neeldesk.data.indicators import ema as ema_series
+
+            if len(bars) >= 20:
+                ema20 = next((v for v in reversed(ema_series([b.close for b in bars], 20)) if v is not None), None)
+                out["ema20_15m"] = format(ema20, "f") if ema20 is not None else None
+            if len(bars) >= 15:
+                atr14 = next((v for v in reversed(atr_series(bars, 14)) if v is not None), None)
+                out["atr14_15m"] = format(atr14, "f") if atr14 is not None else None
+        except Exception:
+            logger.debug("Indicator summary failed for %s", symbol, exc_info=True)
+        if len(bars) < 30:
+            out["data_note"] = f"Only {len(bars)} 15m candles of history are available."
+        return out
 
     async def _alert(
         self,
@@ -812,6 +858,108 @@ class EngineRuntime:
     # ------------------------------------------------------------------
     # Read models for the dashboard
     # ------------------------------------------------------------------
+
+    # ------------------------------------------------------------------
+    # Slow-loop scanner: proposes candidates and starts the agent meetings
+    # ------------------------------------------------------------------
+
+    def _scan_candidates(self) -> list[tuple[float, str]]:
+        """Rank the universe for a scanner pass (works from WS data alone)."""
+        assert self.loop is not None
+        paper = self.executors.get(Book.PAPER)
+        now = time.monotonic()
+        cooldown = self.settings.agent_scan_cooldown_minutes * 60
+        max_spread = float(self.settings.max_spread_bps)
+        ranked: list[tuple[float, str]] = []
+        for symbol in list(self.filters)[: self.settings.universe_size]:
+            mark = self.loop.marks.get(symbol)
+            if mark is None or mark <= ZERO:
+                continue
+            if symbol in self.loop.active_by_symbol:
+                continue
+            if paper is not None and symbol in getattr(paper, "open_positions", {}):
+                continue
+            if now - self._last_scan_meeting.get(symbol, -1e12) < cooldown:
+                continue
+            spread = float(self.loop.spreads.get(symbol, ZERO))
+            if spread > max_spread:
+                continue
+            if self.loop.data_age.get(symbol, 0.0) > max(60, self.settings.max_data_age_seconds * 4):
+                continue
+            bars = self._bars_for(symbol, "15m")
+            move = 0.0
+            if len(bars) >= 2:
+                ref = bars[-5].close if len(bars) >= 5 else bars[0].close
+                if ref > ZERO:
+                    move = abs(float((mark - ref) / ref * 100))
+            # Momentum first; among equals prefer the tighter spread (liquidity).
+            ranked.append((move + 0.5 / (1.0 + spread), symbol))
+        ranked.sort(reverse=True)
+        return ranked
+
+    async def _scanner_pass(self) -> int:
+        """One scanner pass; returns the number of meetings started."""
+        if self.meetings is None or self.loop is None:
+            logger.info("Scanner pass skipped: the AI meeting layer is not available")
+            return 0
+        paper = self.executors.get(Book.PAPER)
+        if paper is None or not paper.enabled:
+            logger.info("Scanner pass skipped: the PAPER book is stopped")
+            return 0
+        if self.kill_switch.active:
+            logger.info("Scanner pass skipped: the kill switch is active")
+            return 0
+        self._meeting_tasks = {t for t in self._meeting_tasks if not t.done()}
+        room = self.settings.agent_scan_max_concurrent - len(self._meeting_tasks)
+        if room <= 0:
+            logger.info("Scanner pass skipped: %d meeting(s) still running", len(self._meeting_tasks))
+            return 0
+        ranked = self._scan_candidates()
+        picks = [symbol for _, symbol in ranked[: min(room, self.settings.agent_scan_max_candidates)]]
+        if not picks:
+            logger.info("Scanner pass: no eligible candidate (waiting for market data)")
+            return 0
+        logger.info("Scanner pass: starting agent meetings for %s", ", ".join(picks))
+        for symbol in picks:
+            self._last_scan_meeting[symbol] = time.monotonic()
+            task = asyncio.create_task(self._scanner_meeting(symbol), name=f"meeting-{symbol}")
+            self._meeting_tasks.add(task)
+        return len(picks)
+
+    async def _scanner_meeting(self, symbol: str) -> None:
+        try:
+            if len(self._bars_for(symbol, "15m")) < 30:
+                await self._backfill_candles(symbol, "15m")
+            signal = {
+                "symbol": symbol,
+                "setup": "AGENT",
+                "direction": "",
+                "regime": "RANGE",
+                "trigger_timeframe": "15m",
+                "source": "scanner",
+            }
+            await self._start_meeting(signal, None)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Scanner meeting for %s failed", symbol)
+
+    async def _job_scanner(self) -> None:
+        """Warm up, then scan once at start-up and again after every 15m close."""
+        interval = 15 * 60
+        try:
+            await asyncio.sleep(30)
+            while not self.stopping.is_set():
+                try:
+                    await self._scanner_pass()
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    logger.exception("Scanner pass failed")
+                now = time.time()
+                await asyncio.sleep(max(15.0, interval - (now % interval) + 10.0))
+        except asyncio.CancelledError:
+            raise
 
     def _on_market_event(self, event: Event) -> None:
         """Feed the PAPER books, the tape and the candle history from raw WS frames."""

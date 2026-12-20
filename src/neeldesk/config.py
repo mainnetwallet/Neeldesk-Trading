@@ -262,6 +262,13 @@ class Settings(BaseSettings):
     universe_min_listing_days: int = Field(default=30, alias="UNIVERSE_MIN_LISTING_DAYS")
     universe_size: int = Field(default=25, alias="UNIVERSE_SIZE")
 
+    # -- 10b. Agent scanner (slow loop) ------------------------------------
+    #: Every 15m close the scanner proposes top candidates and starts AI meetings for them.
+    agent_scan_enabled: bool = Field(default=True, alias="AGENT_SCAN_ENABLED")
+    agent_scan_max_candidates: int = Field(default=2, alias="AGENT_SCAN_MAX_CANDIDATES")
+    agent_scan_cooldown_minutes: int = Field(default=30, alias="AGENT_SCAN_COOLDOWN_MINUTES")
+    agent_scan_max_concurrent: int = Field(default=2, alias="AGENT_SCAN_MAX_CONCURRENT")
+
     # -- 11. Backups -------------------------------------------------------
     backup_dir: Path = Field(default=Path("./backups"), alias="BACKUP_DIR")
     backup_encryption_passphrase: str = Field(default="", alias="BACKUP_ENCRYPTION_PASSPHRASE")
