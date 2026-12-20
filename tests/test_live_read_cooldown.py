@@ -58,3 +58,21 @@ def test_an_enabled_book_never_enters_the_cooldown():
     live.note_read_failure(BinanceNetworkError("x"))
     assert not live.reads_paused
     assert live_module.LIVE_READ_COOLDOWN_SECONDS > 0
+
+
+@pytest.mark.asyncio
+async def test_concurrent_pollers_share_one_probe():
+    import asyncio
+
+    class SlowDeadRest(_DeadRest):
+        async def get_account(self):
+            self.calls += 1
+            await asyncio.sleep(0.05)
+            raise BinanceNetworkError("GET /fapi/v2/account failed at the transport layer: ConnectTimeout('')")
+
+    rest = SlowDeadRest()
+    live = _executor(rest)
+    results = await asyncio.gather(*(live.snapshot() for _ in range(6)), return_exceptions=True)
+    assert all(isinstance(r, BinanceNetworkError) for r in results)
+    assert rest.calls == 1  # not six retrying requests
+    assert live.reads_paused

@@ -82,6 +82,7 @@ class LiveExecutor(Executor):
         self._seq = 0
         self._read_paused_until = 0.0
         self._last_read_error: BinanceError | None = None
+        self._read_probe: asyncio.Future[BookSnapshot] | None = None
 
     # ------------------------------------------------------------------
     # Executor interface
@@ -100,13 +101,15 @@ class LiveExecutor(Executor):
 
     @property
     def reads_paused(self) -> bool:
-        """True while a *disabled* LIVE book is known to be unreachable.
+        """True while a *disabled* LIVE book is being probed or is known to be unreachable.
 
         Only read-only polling honours this.  Order placement, reconciliation and the kill
         switch call the exchange directly and are never skipped, and an enabled book is
         never paused.
         """
-        return (not self._enabled) and time.monotonic() < self._read_paused_until
+        if self._enabled:
+            return False
+        return self._read_probe is not None or time.monotonic() < self._read_paused_until
 
     def note_read_failure(self, exc: BinanceError) -> None:
         """Start (or extend) the read cooldown after a failed read-only call."""
@@ -115,15 +118,30 @@ class LiveExecutor(Executor):
             self._last_read_error = exc
 
     async def snapshot(self) -> BookSnapshot:
-        if self.reads_paused and self._last_read_error is not None:
+        if self._enabled:
+            return await self._snapshot_remote()
+        if self._last_read_error is not None and time.monotonic() < self._read_paused_until:
             raise self._last_read_error  # fast, no network; callers already handle this
+        # Single flight: concurrent pollers share one probe instead of each starting its own
+        # retrying request while the first is still timing out.
+        if self._read_probe is None:
+            probe = asyncio.ensure_future(self._probe_snapshot())
+            probe.add_done_callback(lambda f: f.cancelled() or f.exception())
+            self._read_probe = probe
+        return await asyncio.shield(self._read_probe)
+
+    async def _probe_snapshot(self) -> BookSnapshot:
         try:
             snap = await self._snapshot_remote()
         except BinanceError as exc:
             self.note_read_failure(exc)
             raise
-        self._read_paused_until = 0.0
-        return snap
+        else:
+            self._read_paused_until = 0.0
+            self._last_read_error = None
+            return snap
+        finally:
+            self._read_probe = None
 
     async def _snapshot_remote(self) -> BookSnapshot:
         account = await self.account()

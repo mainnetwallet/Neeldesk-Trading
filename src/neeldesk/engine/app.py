@@ -59,7 +59,15 @@ logger = logging.getLogger("neeldesk.engine.runtime")
 _DERIVATIVES_TTL_SECONDS = 60.0
 #: After a total outage retry sooner, but not on every single meeting.
 _DERIVATIVES_RETRY_SECONDS = 20.0
-_DERIVATIVES_CALL_TIMEOUT_SECONDS = 6.0
+#: The REST client retries a connect timeout (10s each), so a call needs room for one retry.
+_DERIVATIVES_CALL_TIMEOUT_SECONDS = 20.0
+#: Requests served from /futures/data/*, which the demo/testnet host answers with a non-JSON page.
+_FUTURES_DATA_REQUESTS = (
+    "open_interest_hist",
+    "global_long_short_accounts",
+    "top_long_short_positions",
+    "taker_buy_sell",
+)
 
 #: Process-wide runtime instance.
 #:
@@ -781,7 +789,9 @@ class EngineRuntime:
             "leverage_bracket_max": self._bracket_max.get(symbol),
             "setup": signal,
             **self._market_summary(symbol),
+            **self._orderflow_summary(symbol),
             **(await self._derivatives_summary(symbol)),
+            **self._direction_context(signal),
         }
 
     def _market_summary(self, symbol: str) -> dict[str, Any]:
@@ -824,6 +834,93 @@ class EngineRuntime:
             out["data_note"] = f"Only {len(bars)} 15m candles of history are available."
         return out
 
+    @staticmethod
+    def _direction_context(signal: dict[str, Any]) -> dict[str, Any]:
+        """Say so when a meeting has no preset direction (scanner-opened, setup ``AGENT``)."""
+        if str(signal.get("direction") or ""):
+            return {}
+        return {
+            "signal_direction_note": (
+                "This meeting was opened by the scanner with no preset direction (setup AGENT). "
+                "Evaluate LONG, SHORT and NO_TRADE on the supplied data. An empty signal_direction "
+                "only means no rule-based setup fired; it is not by itself a reason to answer NO_TRADE."
+            )
+        }
+
+    def _futures_data_supported(self) -> bool:
+        """Whether this environment's REST host serves ``/futures/data/*``."""
+        return self.settings.neeldesk_env not in {NeeldeskEnv.DEMO, NeeldeskEnv.TESTNET}
+
+    def _orderflow_summary(self, symbol: str) -> dict[str, Any]:
+        """Top of book and aggressive-trade statistics for the Order-Flow Analyst.
+
+        Built from what the engine really streams: the best bid/ask (``bookTicker``) and the
+        ``aggTrade`` tape.  What it does not have is said so explicitly.
+        """
+        paper = self.executors.get(Book.PAPER)
+        book = getattr(paper, "books", {}).get(symbol) if paper is not None else None
+        prints = list(getattr(paper, "prints", {}).get(symbol, [])) if paper is not None else []
+        out: dict[str, Any] = {}
+
+        if book is not None and book.bids and book.asks:
+            bid, ask = book.bids[0], book.asks[0]
+            total = bid.qty + ask.qty
+            out["book"] = {
+                "as_of": book.at.isoformat(),
+                "best_bid": format(bid.price, "f"),
+                "best_bid_qty": format(bid.qty, "f"),
+                "best_ask": format(ask.price, "f"),
+                "best_ask_qty": format(ask.qty, "f"),
+                "spread_bps": str(self.loop.spreads.get(symbol, ZERO)) if self.loop else None,
+                "top_of_book_imbalance": round(float((bid.qty - ask.qty) / total), 3) if total > ZERO else None,
+                "levels_available": 1,
+            }
+
+        def stats(rows: list[Any]) -> dict[str, Any]:
+            buy = sum((p.qty for p in rows if p.aggressor == "BUY"), ZERO)
+            sell = sum((p.qty for p in rows if p.aggressor == "SELL"), ZERO)
+            volume = buy + sell
+            result: dict[str, Any] = {
+                "trades": len(rows),
+                "buy_qty": format(buy, "f"),
+                "sell_qty": format(sell, "f"),
+                "delta_qty": format(buy - sell, "f"),
+            }
+            if volume > ZERO:
+                result["delta_pct_of_volume"] = round(float((buy - sell) / volume * 100), 2)
+                result["vwap"] = format(sum((p.price * p.qty for p in rows), ZERO) / volume, "f")
+            if rows[0].price > ZERO:
+                result["price_change_pct"] = round(float((rows[-1].price - rows[0].price) / rows[0].price * 100), 4)
+            biggest = max(rows, key=lambda p: p.qty)
+            result["largest_print"] = {
+                "qty": format(biggest.qty, "f"), "price": format(biggest.price, "f"), "side": biggest.aggressor,
+            }
+            return result
+
+        if prints:
+            now = datetime.now(tz=UTC)
+            windows: dict[str, Any] = {}
+            for label, seconds in (("1m", 60), ("5m", 300)):
+                rows = [p for p in prints if (now - p.at).total_seconds() <= seconds]
+                if rows:
+                    windows[label] = stats(rows)
+            windows["all_buffered"] = stats(prints)
+            out["tape"] = {
+                "prints_buffered": len(prints),
+                "span_seconds": round((prints[-1].at - prints[0].at).total_seconds(), 1),
+                "last_print_age_seconds": round((now - prints[-1].at).total_seconds(), 1),
+                "quantities_are": "base-asset units; delta = aggressive buys minus aggressive sells",
+                "windows": windows,
+            }
+
+        out["status"] = "OK" if ("book" in out and "tape" in out) else ("PARTIAL" if out else "NO_DATA")
+        out["limits"] = [
+            "Only the best bid/ask is streamed, so there is no L2 depth ladder.",
+            "No forceOrder liquidation stream is subscribed, so liquidation prints are not available.",
+            "The tape covers only the prints buffered since this engine connected.",
+        ]
+        return {"orderflow": out}
+
     async def _derivatives_summary(self, symbol: str) -> dict[str, Any]:
         """Funding, open interest, positioning ratios and basis for the Derivatives Analyst.
 
@@ -861,6 +958,11 @@ class EngineRuntime:
             ),
             "taker_buy_sell": ("get_taker_long_short_ratio", (symbol, "15m"), {"limit": 4}),
         }
+        unsupported: list[str] = []
+        if not self._futures_data_supported():
+            for name in _FUTURES_DATA_REQUESTS:
+                if requests.pop(name, None) is not None:
+                    unsupported.append(name)
         fetched = await asyncio.gather(
             *(self._derivatives_call(rest, name, *spec) for name, spec in requests.items())
         )
@@ -968,6 +1070,14 @@ class EngineRuntime:
             )
         elif snap["status"] == "PARTIAL":
             snap["note"] = "Some derivatives fields are missing (see 'missing'); use only the fields present."
+        if unsupported:
+            snap["unsupported_on_this_host"] = unsupported
+            if snap["status"] == "OK":
+                snap["note"] = (
+                    "The demo/testnet host does not serve /futures/data/*, so open-interest history, "
+                    "long/short ratios and the taker ratio are unavailable here. That is a limit of the "
+                    "environment, not a market signal: judge from funding, open interest and basis."
+                )
         snap["liquidations_note"] = "Recent forceOrder liquidation prints are not part of this snapshot."
 
         if snap["status"] != "OK":

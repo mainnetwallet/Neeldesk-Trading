@@ -167,9 +167,10 @@ class _DerivativesRest:
 
 
 @pytest.mark.asyncio
-async def test_meeting_context_carries_derivatives_data(runtime_settings):  # noqa: F811
+async def test_meeting_context_carries_derivatives_data(runtime_settings, monkeypatch):  # noqa: F811
     """Regression: the Derivatives Analyst saw no funding/OI/ratios and always voted NO_TRADE."""
     runtime = await build_runtime(runtime_settings)
+    monkeypatch.setattr(runtime, "_futures_data_supported", lambda: True)
     symbol = next(iter(runtime.filters))
     runtime.loop.marks[symbol] = __import__("decimal").Decimal("100")
     runtime.rest = _DerivativesRest()
@@ -185,10 +186,11 @@ async def test_meeting_context_carries_derivatives_data(runtime_settings):  # no
 
 
 @pytest.mark.asyncio
-async def test_derivatives_context_survives_partial_and_total_outages(runtime_settings):  # noqa: F811
+async def test_derivatives_context_survives_partial_and_total_outages(runtime_settings, monkeypatch):  # noqa: F811
     import httpx
 
     runtime = await build_runtime(runtime_settings)
+    monkeypatch.setattr(runtime, "_futures_data_supported", lambda: True)
     symbol = next(iter(runtime.filters))
     runtime.loop.marks[symbol] = __import__("decimal").Decimal("100")
 
@@ -211,3 +213,72 @@ async def test_derivatives_context_survives_partial_and_total_outages(runtime_se
     runtime.rest = DeadRest()
     dead = (await runtime._build_context(symbol, {"symbol": symbol}))["derivatives"]
     assert dead["status"] == "NO_DATA" and "data outage" in dead["note"]
+
+
+@pytest.mark.asyncio
+async def test_meeting_context_carries_order_flow_and_says_what_is_missing(runtime_settings):  # noqa: F811
+    """Regression: the Order-Flow Analyst reported no book, no tape and no delta in its context."""
+    from datetime import UTC, datetime, timedelta
+    from decimal import Decimal
+
+    from neeldesk.config import Book
+    from neeldesk.execution.fills import BookLevel, OrderBookSnapshot, TradePrint
+
+    runtime = await build_runtime(runtime_settings)
+    symbol = next(iter(runtime.filters))
+    runtime.loop.marks[symbol] = Decimal("100")
+    paper = runtime.executors[Book.PAPER]
+    paper.update_book(OrderBookSnapshot(
+        symbol=symbol, bids=[BookLevel(price=Decimal("99.9"), qty=Decimal("30"))],
+        asks=[BookLevel(price=Decimal("100.1"), qty=Decimal("10"))],
+    ))
+    now = datetime.now(tz=UTC)
+    for age, qty, buyer_maker in ((90, "1", True), (30, "4", False), (10, "2", False)):
+        paper.add_print(symbol, TradePrint(
+            price=Decimal("100"), qty=Decimal(qty), at=now - timedelta(seconds=age), is_buyer_maker=buyer_maker,
+        ))
+    runtime.rest = _DerivativesRest()
+    flow = (await runtime._build_context(symbol, {"symbol": symbol, "direction": "LONG"}))["orderflow"]
+    assert flow["status"] == "OK"
+    assert flow["book"]["top_of_book_imbalance"] == 0.5
+    one_minute = flow["tape"]["windows"]["1m"]
+    assert one_minute["trades"] == 2 and one_minute["delta_qty"] == "6"
+    assert flow["tape"]["windows"]["all_buffered"]["delta_qty"] == "5"
+    assert any("L2" in note for note in flow["limits"])
+
+
+@pytest.mark.asyncio
+async def test_order_flow_reports_no_data_without_a_feed_and_scanner_meetings_say_no_direction(runtime_settings):  # noqa: F811
+    runtime = await build_runtime(runtime_settings)
+    symbol = next(iter(runtime.filters))
+    runtime.loop.marks[symbol] = __import__("decimal").Decimal("100")
+    runtime.rest = _DerivativesRest()
+    context = await runtime._build_context(symbol, {"symbol": symbol, "setup": "AGENT", "direction": ""})
+    assert context["orderflow"]["status"] in {"NO_DATA", "PARTIAL"}
+    assert "not by itself a reason" in context["signal_direction_note"]
+    with_direction = await runtime._build_context(symbol, {"symbol": symbol, "direction": "LONG"})
+    assert "signal_direction_note" not in with_direction
+
+
+@pytest.mark.asyncio
+async def test_demo_host_skips_futures_data_endpoints_and_says_why(runtime_settings, monkeypatch):  # noqa: F811
+    runtime = await build_runtime(runtime_settings)
+    symbol = next(iter(runtime.filters))
+    runtime.loop.marks[symbol] = __import__("decimal").Decimal("100")
+    monkeypatch.setattr(runtime, "_futures_data_supported", lambda: False)
+
+    class Rest(_DerivativesRest):
+        async def get_open_interest_hist(self, *a, **k):
+            raise AssertionError("/futures/data/* must not be called on the demo host")
+
+        get_global_long_short_account_ratio = get_top_long_short_position_ratio = (
+            get_taker_long_short_ratio
+        ) = get_open_interest_hist
+
+    runtime.rest = Rest()
+    d = (await runtime._build_context(symbol, {"symbol": symbol}))["derivatives"]
+    assert d["status"] == "OK" and "missing" not in d
+    assert set(d["unsupported_on_this_host"]) == {
+        "open_interest_hist", "global_long_short_accounts", "top_long_short_positions", "taker_buy_sell",
+    }
+    assert "not a market signal" in d["note"] and d["funding_rate"] == "0.00010000"
