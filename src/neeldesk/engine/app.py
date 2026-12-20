@@ -437,15 +437,18 @@ class EngineRuntime:
         """Keep the routed market-data connections alive and feed the bus."""
         assert self.ws is not None
         try:
-            await self.ws.start()
-            # Ask for the streams the engine actually needs.
+            # subscribe() is synchronous (awaiting its list result raised a TypeError that
+            # suppress() hid) and must run BEFORE start(): start() only spawns a connection
+            # task for categories that already hold streams.
             for symbol in list(self.filters)[: self.settings.universe_size]:
                 with contextlib.suppress(Exception):
-                    await self.ws.subscribe("public", [f"{symbol.lower()}@bookTicker"])
-                    await self.ws.subscribe(
+                    self.ws.subscribe("public", [f"{symbol.lower()}@bookTicker"])
+                with contextlib.suppress(Exception):
+                    self.ws.subscribe(
                         "market",
                         [f"{symbol.lower()}@markPrice@1s", f"{symbol.lower()}@kline_15m"],
                     )
+            await self.ws.start()
             while not self.stopping.is_set():
                 await asyncio.sleep(5)
         except asyncio.CancelledError:
