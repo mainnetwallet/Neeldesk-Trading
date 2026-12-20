@@ -737,6 +737,22 @@ class OpenAIClient:
                     self.schema_breaker.record_failure(str(exc))
                     logger.warning("Schema failure for %s on %s: %s", role, surface.value, exc)
                     continue
+                except RequestRejectedError as exc:
+                    last_error = exc
+                    if exc.retryable:
+                        self.api_breaker.record_failure(f"{type(exc).__name__}: {exc}")
+                        logger.warning("Model call failed for %s on %s: %s", role, surface.value, exc)
+                        await asyncio.sleep(0.5 * (2**attempt) + random.random())
+                        continue
+                    # A 400/401/403/404 is the provider refusing *this request* (for example
+                    # a model that does not support strict json_schema).  Repeating it only
+                    # burns calls and, counted as an outage, would trip the API breaker and
+                    # block healthy requests.  Move on to the next surface instead.
+                    logger.warning("Model call rejected for %s on %s: %s", role, surface.value, exc)
+                    if _is_effort_rejection(exc):
+                        self.capabilities.reasoning_effort = None
+                        continue
+                    break
                 except Exception as exc:
                     last_error = exc
                     self.api_breaker.record_failure(f"{type(exc).__name__}: {exc}")

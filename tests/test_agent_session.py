@@ -130,6 +130,16 @@ async def test_a_request_the_provider_rejected_is_not_retried() -> None:
     assert len(client.calls) == 1 and sleeps == []
 
 
+async def test_a_mislabelled_role_does_not_cost_a_repair_round_trip() -> None:
+    session, client, _, events = make_session(
+        [{"role": "Technical Analyst", "answer": "range-bound", "confidence": 0.6}]
+    )
+    answer = await ask(session)
+    assert answer.value.role == "technical"
+    assert (answer.calls, answer.repairs) == (1, 0)
+    assert events == []
+
+
 async def test_an_empty_reply_is_retried() -> None:
     session, client, sleeps, _ = make_session(["", GOOD])
     answer = await ask(session)
@@ -331,6 +341,30 @@ async def test_a_provider_outage_is_retryable_but_a_rejected_request_is_not(
         await rejected.aclose()
     assert down.value.retryable is True and down.value.raw_text is None
     assert refused.value.retryable is False
+
+
+async def test_repeated_request_rejections_do_not_open_the_api_breaker(
+    settings: Settings, fast_sleep: None
+) -> None:
+    """A provider that refuses *this request* (400) is a config problem, not an outage."""
+    hits = {"n": 0}
+
+    def reject(request: httpx.Request) -> httpx.Response:
+        hits["n"] += 1
+        return httpx.Response(400, text='{"error":"response_format is not supported"}')
+
+    client = make_client(settings, reject)
+    try:
+        for _ in range(4):
+            with pytest.raises(LLMUnavailable) as refused:
+                await client.call(role="news", meeting_id="m", system="s", user="u",
+                                  schema={"type": "object"}, schema_name="news")
+            assert refused.value.retryable is False
+        assert client.api_breaker.is_open is False
+        # One try per API surface (Responses, then Chat Completions), no same-request retries.
+        assert hits["n"] == 4 * 2
+    finally:
+        await client.aclose()
 
 
 async def test_a_non_json_reply_is_handed_back_with_its_text(

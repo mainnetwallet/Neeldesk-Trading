@@ -34,7 +34,7 @@ import logging
 import random
 import time
 from dataclasses import dataclass
-from typing import Any, Awaitable, Callable
+from typing import Any, Awaitable, Callable, get_args
 
 from pydantic import ValidationError
 
@@ -263,8 +263,7 @@ class AgentSession:
                 continue
 
             payload = dict(payload)
-            if "role" in model_cls.model_fields and "role" not in payload:
-                payload["role"] = self.role
+            _normalise_role(model_cls, payload, self.role)
             try:
                 value = model_cls.model_validate(payload)
             except ValidationError as exc:
@@ -396,3 +395,21 @@ def _dump(payload: dict[str, Any]) -> str:
 
 
 __all__ = ["AgentAnswer", "AgentSession", "RetryPolicy"]
+
+
+def _normalise_role(model_cls: Any, payload: dict[str, Any], role: str) -> None:
+    """Make the payload's ``role`` label match the session's own role.
+
+    The role is routing metadata the engine already knows, not an analytical
+    judgement, so a model that labels itself ``"News Analyst"`` instead of
+    ``"news"`` must not cost a whole repair round-trip.  Only a value the schema
+    allows for this role is written; anything else is left for validation to report.
+    """
+    field = model_cls.model_fields.get("role")
+    if field is None:
+        return
+    if "role" not in payload:
+        payload["role"] = role
+        return
+    if role in get_args(field.annotation):
+        payload["role"] = role
