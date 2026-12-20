@@ -220,6 +220,10 @@ class Settings(BaseSettings):
     meeting_max_calls: int = Field(default=20, alias="MEETING_MAX_CALLS", ge=8, le=80)
     #: How many levels deep agents may ask each other (A asks B, B asks C, ...).
     meeting_max_ask_depth: int = Field(default=2, alias="MEETING_MAX_ASK_DEPTH", ge=0, le=3)
+    #: How long an agent waits for ONE teammate's answer before carrying on without it.
+    meeting_ask_timeout_seconds: int = Field(
+        default=180, alias="MEETING_ASK_TIMEOUT_SECONDS", ge=10, le=900
+    )
     #: Rounds the Head Trader may consult teammates before the vote.
     meeting_chair_rounds: int = Field(default=2, alias="MEETING_CHAIR_ROUNDS", ge=1, le=3)
     #: Stop a meeting early when two analysts already pre-voted NO_TRADE.

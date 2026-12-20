@@ -227,6 +227,10 @@
     background: var(--nd-accent);
     animation: agent-pulse 1.2s ease-in-out infinite;
   }
+  .agent-dot[data-status='waiting'] {
+    background: var(--nd-warning);
+    animation: agent-pulse 2.4s ease-in-out infinite;
+  }
   .agent-dot[data-status='error'] {
     background: var(--nd-short);
   }
@@ -235,7 +239,8 @@
     50% { opacity: 0.3; }
   }
   @media (prefers-reduced-motion: reduce) {
-    .agent-dot[data-status='working'] { animation: none; }
+    .agent-dot[data-status='working'],
+    .agent-dot[data-status='waiting'] { animation: none; }
   }
   .panel-scroll {
     overflow-y: auto;

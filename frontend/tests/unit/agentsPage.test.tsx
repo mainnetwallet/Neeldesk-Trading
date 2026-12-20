@@ -28,6 +28,20 @@ describe('AgentsPage', () => {
     expect(screen.getByTestId('agent-card-bull').getAttribute('data-status')).toBe('idle');
   });
 
+  it('shows who an agent is waiting for while a teammate answers', async () => {
+    render(<AgentsPage onNavigate={() => undefined} />);
+    await waitFor(() => expect(screen.getByTestId('agent-card-head_trader')).toBeTruthy());
+
+    const chair = screen.getByTestId('agent-card-head_trader');
+    expect(chair.getAttribute('data-status')).toBe('waiting');
+    expect(within(chair).getByTestId('agent-waiting-head_trader').textContent).toMatch(
+      /Waiting for Bull Advocate, Bear Advocate/,
+    );
+    expect(screen.getByText(/2 working · 1 waiting · 11 on the desk/)).toBeTruthy();
+    // The teammates it waits for are still shown as their own cards.
+    expect(screen.getByTestId('agent-card-bull').getAttribute('data-status')).toBe('idle');
+  });
+
   it('filters the activity feed to one agent and back', async () => {
     render(<AgentsPage onNavigate={() => undefined} />);
     await waitFor(() => expect(screen.getByTestId('agent-card-critic')).toBeTruthy());

@@ -55,6 +55,60 @@ def test_overlapping_calls_stay_working_until_the_last_finishes() -> None:
     assert by_role(tracker.snapshot(), "critic")["status"] == "idle"
 
 
+def test_asking_a_teammate_shows_who_is_waiting_for_whom() -> None:
+    tracker = AgentActivityTracker()
+    tracker.asked("technical", "orderflow", symbol="BTCUSDT", meeting_id="m1")
+    snap = tracker.snapshot()
+    row = by_role(snap, "technical")
+    assert row["status"] == "waiting" and row["waiting_on"] == ["orderflow"]
+    assert row["task"] == "Waiting for Order-Flow Analyst" and row["busy_since"]
+    assert row["symbol"] == "BTCUSDT" and row["meeting_id"] == "m1"
+    assert snap["waiting"] == 1 and snap["working"] == 0
+
+    tracker.answered("technical", "orderflow")
+    row = by_role(tracker.snapshot(), "technical")
+    assert row["status"] == "idle" and row["waiting_on"] == [] and row["task"] is None
+
+
+def test_waiting_for_two_teammates_ends_only_when_both_have_answered() -> None:
+    tracker = AgentActivityTracker()
+    tracker.asked("head_trader", "bull")
+    tracker.asked("head_trader", "bear")
+    row = by_role(tracker.snapshot(), "head_trader")
+    assert row["waiting_on"] == ["bull", "bear"]
+    assert row["task"] == "Waiting for Bull Advocate, Bear Advocate"
+    tracker.answered("head_trader", "bull")
+    assert by_role(tracker.snapshot(), "head_trader")["status"] == "waiting"
+    tracker.answered("head_trader", "bear")
+    assert by_role(tracker.snapshot(), "head_trader")["status"] == "idle"
+
+
+def test_working_beats_waiting_and_waiting_returns_when_the_call_ends() -> None:
+    tracker = AgentActivityTracker()
+    tracker.asked("orderflow", "derivatives")
+    tracker.started("orderflow", task="answering a teammate")
+    row = by_role(tracker.snapshot(), "orderflow")
+    assert row["status"] == "working" and row["task"] == "answering a teammate"
+    tracker.finished("orderflow", summary="done")
+    row = by_role(tracker.snapshot(), "orderflow")
+    assert row["status"] == "waiting" and row["waiting_on"] == ["derivatives"]
+    tracker.answered("orderflow", "derivatives")
+    assert by_role(tracker.snapshot(), "orderflow")["status"] == "idle"
+
+
+def test_answered_without_a_matching_ask_is_harmless() -> None:
+    tracker = AgentActivityTracker()
+    tracker.answered("critic", "bull")
+    assert by_role(tracker.snapshot(), "critic")["status"] == "idle"
+
+
+def test_snapshot_waiting_list_is_a_copy() -> None:
+    tracker = AgentActivityTracker()
+    tracker.asked("technical", "bull")
+    by_role(tracker.snapshot(), "technical")["waiting_on"].append("junk")
+    assert by_role(tracker.snapshot(), "technical")["waiting_on"] == ["bull"]
+
+
 def test_failure_is_counted_and_shown() -> None:
     tracker = AgentActivityTracker()
     tracker.started("news", task="news")

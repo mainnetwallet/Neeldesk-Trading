@@ -148,6 +148,10 @@ Bull, Bear, Reviewer and the Position Manager are not part of any fixed stage: t
 ### 6.3 Asking a teammate
 An agent adds `{"to": <role>, "task": <self-contained request>, "why": <how it changes my view>}` to `asks`. The teammate does the task in its own call and replies `DONE`, `CANNOT_DO` or `NO_DATA`; the answer goes back to the asker, who revises (analysts) or decides (chair). A reply may itself ask a third agent, up to `MEETING_MAX_ASK_DEPTH` levels. An ask is **declined** (and the reason is shown to the asker and recorded in the transcript as a `CONSULT` entry) when the target is the asker, an agent already waiting on the chain, unavailable, the Scanner or the Critic, when the same target was already asked `3` times, or when the meeting's optional call budget is spent. The same task asked twice is answered once.
 
+**Waiting.** The asker waits until the teammate has answered, but never longer than `MEETING_ASK_TIMEOUT_SECONDS` and never past the meeting deadline. If the teammate does not answer in time, the ask is declined with that reason (shown to the asker, recorded in the transcript), the asker keeps the report it already wrote, and the meeting goes on. A teammate that fails is handled the same way. The meeting deadline still wins: when the whole meeting runs out of time the result is `NO_TRADE`, as before.
+
+While an agent waits, the Agents page shows it as **waiting** with the names of the agents it waits for (`waiting_on` in `GET /api/agents`, plus a `waiting` count), so it is visible who is blocked on whom. The wait is always cleared, whether the ask was answered, declined, timed out or cancelled.
+
 ### 6.4 What stays code
 The quorum (3 of 4 including the Head Trader), fail-closed on a missing analyst, voter, plan or Critic or a failing configured news provider, the Critic's veto with one revision, the deterministic `OrderValidator`, the deadline, and the rule that only the `Executor` touches orders. An ask is a request for work, never an order to vote a certain way: votes are cast in separate calls and counted by code.
 
@@ -157,6 +161,7 @@ The quorum (3 of 4 including the Head Trader), fail-closed on a missing analyst,
 | `MEETING_MAX_PARALLEL` | `2` | Model calls of one meeting in flight at once |
 | `MEETING_MAX_CALLS` | `20` | Per-meeting call ceiling; 8 are reserved for votes, plan and critic, optional asks stop before that |
 | `MEETING_MAX_ASK_DEPTH` | `2` | A asks B, B asks C |
+| `MEETING_ASK_TIMEOUT_SECONDS` | `180` | How long an agent waits for ONE teammate before carrying on without the answer |
 | `MEETING_CHAIR_ROUNDS` | `2` | Consult rounds before the vote |
 | `MEETING_EARLY_EXIT` | `true` | Stop when two analysts pre-voted `NO_TRADE` |
 | `MEETING_DISABLED_AGENTS` | empty | e.g. `bull,bear,reviewer` |

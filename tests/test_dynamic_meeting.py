@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 
+from neeldesk.agents.activity import AgentActivityTracker
 from neeldesk.agents.dynamic import DynamicMeetingRunner
 from neeldesk.agents.meeting import MeetingRunner, MeetingStatus
 from neeldesk.agents.prompts import load_desk_protocol, prompt_fingerprint
@@ -427,6 +428,89 @@ async def test_a_failed_optional_consult_does_not_fail_the_meeting() -> None:
     outcome, _ = await run_dyn(payloads)
     assert outcome.status is MeetingStatus.COMPLETED, outcome.reason
     assert any("could not answer" in t.summary for t in outcome.transcript)
+
+
+class _SlowTeammate(ScriptedModel):
+    """Answers every call at once except ``slow_schema``, which never comes back in time."""
+
+    def __init__(self, payloads: dict[str, Any], *, slow_schema: str, tracker: AgentActivityTracker,
+                 **kw: Any) -> None:
+        super().__init__(payloads, **kw)
+        self.slow_schema = slow_schema
+        self.tracker = tracker
+        self.seen_while_asking: dict[str, Any] = {}
+
+    async def call(self, **kw: Any) -> Any:
+        if kw["schema_name"] == self.slow_schema:
+            self.seen_while_asking = next(
+                a for a in self.tracker.snapshot()["agents"] if a["role"] == "technical"
+            )
+            await asyncio.sleep(30)
+        return await super().call(**kw)
+
+
+def _technical_asks_orderflow() -> dict[str, Any]:
+    payloads = dyn_payloads()
+    payloads["technical_dynreport"] = {
+        **analyst("technical", "LONG"), "asks": [ask("orderflow", "is the bid wall at 97 real?")],
+    }
+    return payloads
+
+
+async def test_the_dashboard_shows_the_asker_waiting_while_the_teammate_answers() -> None:
+    tracker = AgentActivityTracker()
+    seen: dict[str, Any] = {}
+
+    class Probe(ScriptedModel):
+        async def call(self, **kw: Any) -> Any:
+            if kw["schema_name"] == "orderflow_consult":
+                seen.update(next(a for a in tracker.snapshot()["agents"] if a["role"] == "technical"))
+            return await super().call(**kw)
+
+    payloads = _technical_asks_orderflow()
+    payloads["orderflow_consult"] = reply("orderflow", "the 97 wall is 3x our size")
+    runner = DynamicMeetingRunner(
+        Probe(payloads), validator=OrderValidator(), news_provider_configured=False, activity=tracker
+    )
+    outcome = await runner.run(make_request())
+    assert outcome.status is MeetingStatus.COMPLETED, outcome.reason
+    assert seen["status"] == "waiting" and seen["waiting_on"] == ["orderflow"]
+    assert seen["task"] == "Waiting for Order-Flow Analyst"
+    technical = next(a for a in tracker.snapshot()["agents"] if a["role"] == "technical")
+    assert technical["waiting_on"] == [] and technical["status"] == "idle", "the wait always ends"
+
+
+async def test_a_teammate_that_never_answers_is_given_up_on_and_the_meeting_goes_on() -> None:
+    tracker = AgentActivityTracker()
+    model = _SlowTeammate(_technical_asks_orderflow(), slow_schema="orderflow_consult", tracker=tracker)
+    runner = DynamicMeetingRunner(
+        model, validator=OrderValidator(), news_provider_configured=False, activity=tracker,
+        ask_timeout_seconds=0.2,
+    )
+    started = asyncio.get_running_loop().time()
+    outcome = await runner.run(make_request())
+    assert asyncio.get_running_loop().time() - started < 10, "must not wait for the meeting deadline"
+    assert outcome.status is MeetingStatus.COMPLETED, outcome.reason
+    assert any("did not answer within" in t.summary for t in outcome.transcript)
+    assert model.seen_while_asking["status"] == "waiting"
+    assert "technical_report" not in called(model), "no answer, so the asker keeps its own report"
+    technical = next(a for a in tracker.snapshot()["agents"] if a["role"] == "technical")
+    assert technical["waiting_on"] == []
+
+
+async def test_the_meeting_deadline_still_beats_the_ask_timeout() -> None:
+    from datetime import UTC, datetime, timedelta
+
+    tracker = AgentActivityTracker()
+    model = _SlowTeammate(_technical_asks_orderflow(), slow_schema="orderflow_consult", tracker=tracker)
+    runner = DynamicMeetingRunner(
+        model, validator=OrderValidator(), news_provider_configured=False, activity=tracker,
+        ask_timeout_seconds=60,
+    )
+    outcome = await runner.run(make_request(deadline_at=datetime.now(tz=UTC) + timedelta(seconds=2)))
+    assert outcome.status is not MeetingStatus.COMPLETED, "a meeting that ran out of time is no trade"
+    technical = next(a for a in tracker.snapshot()["agents"] if a["role"] == "technical")
+    assert technical["waiting_on"] == [], "even a cancelled wait is cleared"
 
 
 # --------------------------------------------------------------------------

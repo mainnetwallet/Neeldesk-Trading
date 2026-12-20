@@ -52,25 +52,30 @@ class AgentActivityTracker:
         self._seq = 0
         self._events: deque[dict[str, Any]] = deque(maxlen=_MAX_EVENTS)
         self._state: dict[str, dict[str, Any]] = {
-            role: {
-                "role": role,
-                "name": name,
-                "job": job,
-                "status": "idle",
-                "task": None,
-                "symbol": None,
-                "meeting_id": None,
-                "busy_since": None,
-                "last_action": None,
-                "last_at": None,
-                "calls": 0,
-                "errors": 0,
-                "last_error": None,
-                "tokens_in": 0,
-                "tokens_out": 0,
-                "active_calls": 0,
-            }
-            for role, name, job in ROSTER
+            role: self._blank(role, name, job) for role, name, job in ROSTER
+        }
+
+    @staticmethod
+    def _blank(role: str, name: str, job: str) -> dict[str, Any]:
+        return {
+            "role": role,
+            "name": name,
+            "job": job,
+            "status": "idle",
+            "task": None,
+            "symbol": None,
+            "meeting_id": None,
+            "busy_since": None,
+            "last_action": None,
+            "last_at": None,
+            "calls": 0,
+            "errors": 0,
+            "last_error": None,
+            "tokens_in": 0,
+            "tokens_out": 0,
+            "active_calls": 0,
+            #: Roles this agent has asked a question and is waiting on (one entry per ask).
+            "waiting_on": [],
         }
 
     # -- recording -------------------------------------------------------
@@ -129,17 +134,46 @@ class AgentActivityTracker:
             state["last_at"] = _now().isoformat()
             self._event(role, "note", summary, symbol, meeting_id)
 
+    def asked(
+        self, asker: str, to: str, *, symbol: str | None = None, meeting_id: str | None = None
+    ) -> None:
+        """``asker`` put a question to ``to`` and now waits for the answer.
+
+        The question and the answer already appear in the feed as the two agents'
+        transcript lines; this only keeps the *waiting* state, so the dashboard can show
+        who is blocked on whom.  Always pair it with :meth:`answered`.
+        """
+        with self._lock:
+            state = self._state_for(asker)
+            state["waiting_on"].append(to)
+            if state["active_calls"] == 0:
+                state["symbol"] = symbol
+                state["meeting_id"] = meeting_id
+            self._settle(state)
+
+    def answered(self, asker: str, to: str) -> None:
+        """The wait of ``asker`` for ``to`` is over (answered, declined, timed out or cancelled)."""
+        with self._lock:
+            state = self._state_for(asker)
+            if to in state["waiting_on"]:
+                state["waiting_on"].remove(to)
+            self._settle(state)
+
     # -- reading ---------------------------------------------------------
 
     def snapshot(self, limit: int = 100) -> dict[str, Any]:
         limit = max(1, min(int(limit), _MAX_EVENTS))
         with self._lock:
-            agents = [dict(self._state[role]) for role, _, _ in ROSTER]
+            agents = [
+                {**self._state[role], "waiting_on": list(self._state[role]["waiting_on"])}
+                for role, _, _ in ROSTER
+            ]
             events = list(self._events)[-limit:]
         events.reverse()  # newest first
         return {
             "as_of": _now().isoformat(),
             "working": sum(1 for a in agents if a["status"] == "working"),
+            "waiting": sum(1 for a in agents if a["status"] == "waiting"),
             "agents": agents,
             "events": events,
         }
@@ -149,30 +183,28 @@ class AgentActivityTracker:
     def _state_for(self, role: str) -> dict[str, Any]:
         if role not in _KNOWN_ROLES:
             # An unknown role id still gets a row rather than being dropped.
-            self._state[role] = {
-                "role": role,
-                "name": role.replace("_", " ").title(),
-                "job": "",
-                "status": "idle",
-                "task": None,
-                "symbol": None,
-                "meeting_id": None,
-                "busy_since": None,
-                "last_action": None,
-                "last_at": None,
-                "calls": 0,
-                "errors": 0,
-                "last_error": None,
-                "tokens_in": 0,
-                "tokens_out": 0,
-                "active_calls": 0,
-            }
+            self._state[role] = self._blank(role, role.replace("_", " ").title(), "")
         return self._state[role]
 
-    @staticmethod
-    def _release(state: dict[str, Any]) -> None:
+    def _release(self, state: dict[str, Any]) -> None:
         state["active_calls"] = max(0, state["active_calls"] - 1)
-        if state["active_calls"] == 0:
+        self._settle(state)
+
+    def _settle(self, state: dict[str, Any]) -> None:
+        """Working beats waiting beats idle; waiting names who the agent waits for."""
+        if state["active_calls"] > 0:
+            return
+        if state["waiting_on"]:
+            names = []
+            for role in state["waiting_on"]:
+                name = self._state.get(role, {}).get("name", role)
+                if name not in names:
+                    names.append(name)
+            state["status"] = "waiting"
+            state["task"] = _clip("Waiting for " + ", ".join(names))
+            if state["busy_since"] is None:
+                state["busy_since"] = _now().isoformat()
+        else:
             state["status"] = "idle"
             state["task"] = None
             state["busy_since"] = None

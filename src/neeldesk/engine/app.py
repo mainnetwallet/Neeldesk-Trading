@@ -378,6 +378,7 @@ class EngineRuntime:
                     max_parallel=self.settings.meeting_max_parallel,
                     max_calls=self.settings.meeting_max_calls,
                     max_ask_depth=self.settings.meeting_max_ask_depth,
+                    ask_timeout_seconds=self.settings.meeting_ask_timeout_seconds,
                     max_chair_rounds=self.settings.meeting_chair_rounds,
                     early_exit_no_trade=self.settings.meeting_early_exit,
                     disabled_roles=self.settings.meeting_disabled_agent_list,
