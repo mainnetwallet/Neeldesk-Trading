@@ -1,0 +1,60 @@
+"""A disabled, unreachable LIVE book must not be re-polled (and re-timed-out) on every read."""
+
+from __future__ import annotations
+
+import pytest
+
+from neeldesk.exchange.rest import BinanceNetworkError
+from neeldesk.execution import live as live_module
+from neeldesk.execution.live import LiveExecutor
+
+
+class _DeadRest:
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def get_account(self):
+        self.calls += 1
+        raise BinanceNetworkError("GET /fapi/v2/account failed at the transport layer: ConnectTimeout('')")
+
+
+def _executor(rest, *, enabled=False) -> LiveExecutor:
+    return LiveExecutor(rest=rest, instance_id="t", enabled=enabled)
+
+
+@pytest.mark.asyncio
+async def test_disabled_live_book_backs_off_after_a_failed_read():
+    rest = _DeadRest()
+    live = _executor(rest)
+    with pytest.raises(BinanceNetworkError):
+        await live.snapshot()
+    assert rest.calls == 1 and live.reads_paused
+    for _ in range(5):  # no further network traffic during the cooldown
+        with pytest.raises(BinanceNetworkError):
+            await live.snapshot()
+    assert rest.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_cooldown_expires_and_enabling_the_book_rechecks_immediately(monkeypatch):
+    rest = _DeadRest()
+    live = _executor(rest)
+    with pytest.raises(BinanceNetworkError):
+        await live.snapshot()
+    live._read_paused_until = 0.0  # cooldown over
+    with pytest.raises(BinanceNetworkError):
+        await live.snapshot()
+    assert rest.calls == 2
+    assert live.reads_paused
+    await live.set_enabled(True)
+    assert not live.reads_paused  # an enabled book is never paused
+    with pytest.raises(BinanceNetworkError):
+        await live.snapshot()
+    assert rest.calls == 3
+
+
+def test_an_enabled_book_never_enters_the_cooldown():
+    live = _executor(_DeadRest(), enabled=True)
+    live.note_read_failure(BinanceNetworkError("x"))
+    assert not live.reads_paused
+    assert live_module.LIVE_READ_COOLDOWN_SECONDS > 0

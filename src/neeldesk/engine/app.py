@@ -1469,9 +1469,13 @@ class EngineRuntime:
         for book_key, executor in self.executors.items():
             if book != "ALL" and book_key.value != book:
                 continue
+            if getattr(executor, "reads_paused", False):
+                continue
             try:
                 book_positions = await executor.positions(include_foreign=True)
             except BinanceError as exc:
+                if hasattr(executor, "note_read_failure"):
+                    executor.note_read_failure(exc)
                 logger.warning("Positions: skipping the %s book, exchange unavailable: %s", book_key.value, exc)
                 continue
             for position in book_positions:
@@ -1531,9 +1535,13 @@ class EngineRuntime:
         for book_key, executor in self.executors.items():
             if book != "ALL" and book_key.value != book:
                 continue
+            if getattr(executor, "reads_paused", False):
+                continue
             try:
                 book_orders = await executor.open_orders()
             except BinanceError as exc:
+                if hasattr(executor, "note_read_failure"):
+                    executor.note_read_failure(exc)
                 logger.warning("Orders: skipping the %s book, exchange unavailable: %s", book_key.value, exc)
                 continue
             for order in book_orders:

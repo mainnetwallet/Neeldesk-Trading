@@ -25,11 +25,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
 from neeldesk.config import Book, Direction
+from neeldesk.exchange.rest import BinanceError
 from neeldesk.exchange.models import (
     AccountSnapshot,
     AlgoOrderRequest,
@@ -46,6 +48,11 @@ from neeldesk.execution.validator import OrderValidator, ValidationResult
 from neeldesk.money import ZERO, round_step_down, to_decimal
 
 logger = logging.getLogger("neeldesk.execution.live")
+
+#: While the LIVE book is switched OFF and its exchange is unreachable (bad key, no route),
+#: read-only polling (dashboard, equity job, scanner) backs off for this long instead of
+#: retrying a signed request, with its own timeouts, on every poll.
+LIVE_READ_COOLDOWN_SECONDS = 60.0
 
 
 class LiveExecutor(Executor):
@@ -73,6 +80,8 @@ class LiveExecutor(Executor):
         self._leverage_cache: dict[str, int] = {}
         self._margin_type_set: set[str] = set()
         self._seq = 0
+        self._read_paused_until = 0.0
+        self._last_read_error: BinanceError | None = None
 
     # ------------------------------------------------------------------
     # Executor interface
@@ -84,11 +93,39 @@ class LiveExecutor(Executor):
 
     async def set_enabled(self, enabled: bool, *, actor: str = "operator") -> None:
         self._enabled = bool(enabled)
+        self._read_paused_until = 0.0  # a switch change always re-checks the exchange
         logger.warning(
             "LIVE book %s by %s (ALLOW_LIVE is the outer gate)", "enabled" if enabled else "disabled", actor
         )
 
+    @property
+    def reads_paused(self) -> bool:
+        """True while a *disabled* LIVE book is known to be unreachable.
+
+        Only read-only polling honours this.  Order placement, reconciliation and the kill
+        switch call the exchange directly and are never skipped, and an enabled book is
+        never paused.
+        """
+        return (not self._enabled) and time.monotonic() < self._read_paused_until
+
+    def note_read_failure(self, exc: BinanceError) -> None:
+        """Start (or extend) the read cooldown after a failed read-only call."""
+        if not self._enabled:
+            self._read_paused_until = time.monotonic() + LIVE_READ_COOLDOWN_SECONDS
+            self._last_read_error = exc
+
     async def snapshot(self) -> BookSnapshot:
+        if self.reads_paused and self._last_read_error is not None:
+            raise self._last_read_error  # fast, no network; callers already handle this
+        try:
+            snap = await self._snapshot_remote()
+        except BinanceError as exc:
+            self.note_read_failure(exc)
+            raise
+        self._read_paused_until = 0.0
+        return snap
+
+    async def _snapshot_remote(self) -> BookSnapshot:
         account = await self.account()
         positions = await self.positions(include_foreign=False)
         unrealized = sum((p.unrealized_pnl for p in positions), ZERO)
