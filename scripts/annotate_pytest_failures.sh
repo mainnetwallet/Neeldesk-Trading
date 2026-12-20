@@ -12,11 +12,16 @@ emit() {  # escape per the workflow-command spec, then print
   echo "::error title=pytest::${msg:0:900}"
 }
 
-# The "short test summary info" block: FAILED/ERROR lines carry test id + reason.
-grep -E '^(FAILED|ERROR) ' "$log" | head -25 | while IFS= read -r line; do emit "$line"; done
-
-# Fallback for crashes before the summary (collection/import errors, timeouts).
-if ! grep -qE '^(FAILED|ERROR) ' "$log"; then
-  tail -n 25 "$log" | while IFS= read -r line; do emit "$line"; done
+# pytest's "short test summary info": FAILED/ERROR lines carry test id + reason.
+# GitHub shows at most 10 annotations per step, so cap the per-line output.
+if grep -qE '^(FAILED|ERROR) ' "$log"; then
+  grep -E '^(FAILED|ERROR) ' "$log" | head -10 | while IFS= read -r line; do emit "$line"; done
+  exit 0
 fi
+
+# Anything else (a failing CLI step, collection error, timeout): ONE multi-line
+# annotation holding the end of the log, where the actual error is.
+body="$(tail -n 30 "$log")"
+body="${body//'%'/'%25'}"; body="${body//$'\r'/}"; body="${body//$'\n'/'%0A'}"
+echo "::error title=step failed (last lines of stderr)::${body: -3000}"
 exit 0
