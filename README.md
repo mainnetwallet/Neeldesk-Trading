@@ -29,6 +29,18 @@ Autonomous Binance USDⓈ-M Futures trading agent for **PAPER** and **LIVE** boo
 
 ---
 
+## Setup guides (first run and every run after)
+
+Each guide has the one-time setup and a single command for starting the server again later:
+
+| Where you run it | Guide |
+|---|---|
+| Android phone (Termux) | [docs/setup/TERMUX.md](docs/setup/TERMUX.md) |
+| Windows 10/11 | [docs/setup/WINDOWS.md](docs/setup/WINDOWS.md) |
+| Linux VPS (Ubuntu 24.04) | [docs/setup/VPS.md](docs/setup/VPS.md) |
+
+---
+
 ## Quick start — Windows PowerShell
 
 ```powershell
