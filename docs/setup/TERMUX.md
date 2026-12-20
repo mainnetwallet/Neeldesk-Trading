@@ -77,7 +77,7 @@ Replace `YOUR_KEY` with your AI router key. That is the only value you add.
 `.env.example` is already set for testing: SQLite database, the AI router
 (`https://apirouterclaude.onrender.com/v1`), `NEELDESK_ENV=demo`, `ALLOW_LIVE=false`, and an
 automatically generated session secret. Dashboard login: user `admin`, password
-`neeldesk-test`.
+`1234`.
 
 The Binance keys are still placeholders, so the dashboard and PAPER book run but exchange
 calls that need a key will fail. Add your **demo/testnet** `BINANCE_API_KEY` /
@@ -97,7 +97,7 @@ chmod +x neeldesk.sh
 
 `setup` takes several minutes (it installs Python packages and builds the dashboard).
 When `start` prints `Dashboard listening on http://127.0.0.1:8420`, open that address in
-your phone's browser and log in as `admin` with password `neeldesk-test`.
+your phone's browser and log in as `admin` with password `1234`.
 
 ---
 
