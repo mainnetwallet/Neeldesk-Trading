@@ -21,12 +21,29 @@ python3.12 --version
 
 The last line must print `Python 3.12.x`.
 
+If `apt` cannot find `python3.12` (newer Ubuntu releases ship a newer Python), install
+the tools without it and get Python 3.12 from `uv` after step 1b:
+
+```bash
+sudo apt-get install -y git nodejs npm chrony tmux nano curl
+curl -LsSf https://astral.sh/uv/install.sh | sh
+export PATH="$HOME/.local/bin:$PATH"
+uv python install 3.12
+```
+
 ### 1b. Download the project
 
 ```bash
 cd ~
 git clone https://github.com/mainnetwallet/Neeldesk-Trading.git
 cd Neeldesk-Trading
+```
+
+Only if you used the `uv` fallback above, also create the Python 3.12 environment now
+(`setup` reuses it):
+
+```bash
+uv venv --python 3.12 .venv
 ```
 
 ### 1c. Configure

@@ -28,27 +28,44 @@ proot-distro install ubuntu
 proot-distro login ubuntu
 ```
 
-Your prompt changes. Everything below runs **inside Ubuntu**.
+The prompt changes to `root@localhost:~#`. **Everything from here runs inside Ubuntu.**
+(`pkg` and `proot-distro` do not work inside Ubuntu; they are Termux commands. To go
+back to Termux, type `exit`.)
 
 ### 1c. Install the tools
 
 ```bash
-apt update && apt install -y python3.12 python3.12-venv git nodejs npm nano
-python3.12 --version
+apt update && apt install -y git curl nano nodejs
+npm --version
 ```
 
-The last line must print `Python 3.12.x`. If `apt` cannot find `python3.12`, the Ubuntu
-image is too old (you need 24.04). Check with `cat /etc/os-release`.
+If the last line says `npm: command not found`, run `apt install -y npm`.
 
-### 1d. Download the project
+### 1d. Get Python 3.12
+
+NEELDESK needs **Python 3.12**, and newer Ubuntu images do not have a `python3.12`
+package (they ship a newer Python). `uv` downloads the exact version for you:
+
+```bash
+curl -LsSf https://astral.sh/uv/install.sh | sh
+echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc
+export PATH="$HOME/.local/bin:$PATH"
+uv python install 3.12
+```
+
+### 1e. Download the project and create its Python 3.12 environment
 
 ```bash
 cd ~
 git clone https://github.com/mainnetwallet/Neeldesk-Trading.git
 cd Neeldesk-Trading
+uv venv --python 3.12 .venv
+.venv/bin/python --version
 ```
 
-### 1e. Configure
+The last line must print `Python 3.12.x`. `setup` reuses this `.venv`.
+
+### 1f. Configure
 
 ```bash
 cp .env.example .env
@@ -61,13 +78,13 @@ Change these lines (save in nano with `Ctrl+O`, `Enter`, then `Ctrl+X`):
 |---|---|
 | `DATABASE_URL` | `sqlite+aiosqlite:///./neeldesk.db` |
 | `DASHBOARD_ADMIN_PASSWORD` | your own password |
-| `SESSION_SECRET_KEY` | a long random string (make one with `python3.12 -c "import secrets; print(secrets.token_hex(32))"`) |
+| `SESSION_SECRET_KEY` | a long random string (make one with `head -c 32 /dev/urandom \| od -An -tx1 \| tr -d ' \n'`) |
 | `BINANCE_API_KEY` / `BINANCE_API_SECRET` | your **demo/testnet** key |
 | `OPENAI_API_KEY` | your key |
 
 Leave `NEELDESK_ENV=demo` and `ALLOW_LIVE=false`.
 
-### 1f. Install and run
+### 1g. Install and run
 
 ```bash
 chmod +x neeldesk.sh
@@ -83,7 +100,7 @@ your phone's browser and log in as `admin` with your password.
 
 ## 2. Every time after that (the second command)
 
-Open Termux and paste this **one line**:
+Open Termux (not Ubuntu) and paste this **one line**:
 
 ```bash
 termux-wake-lock; proot-distro login ubuntu -- bash -lc "cd ~/Neeldesk-Trading && ./neeldesk.sh start"
@@ -113,7 +130,10 @@ proot-distro login ubuntu -- bash -lc "cd ~/Neeldesk-Trading && git pull && ./ne
 
 | Problem | Fix |
 |---|---|
-| `Dashboard shows frontend_not_built` | Run `./neeldesk.sh setup` again |
+| `Unable to locate package python3.12` | Normal on new Ubuntu. Follow step 1d (uv) instead of `apt` |
+| `pkg: Cannot run 'pkg' command as root` | You are inside Ubuntu. `pkg` only works in Termux; type `exit` first |
+| `uv: command not found` | Run `export PATH="$HOME/.local/bin:$PATH"` and try again |
+| Dashboard shows `frontend_not_built` | Run `./neeldesk.sh setup` again |
 | `another instance is running` | `./neeldesk.sh status`, then `./neeldesk.sh stop` |
 | `npm` runs out of memory during `setup` | Close other apps and run `./neeldesk.sh setup` again; it resumes |
 | Binance timestamp errors (`-1021`) | Turn on automatic date and time in Android settings |
