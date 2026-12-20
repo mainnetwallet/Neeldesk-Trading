@@ -269,6 +269,33 @@ Failures return `409 {"error":"live_gate","message":"…","checks":[{...}]}`.
 
 ## 6. Meetings & journal
 
+### `GET /api/agents?limit=100` → live agent activity
+
+Powers the dashboard's **Agents** page (polled every 2 s). In-memory only: the durable record stays in the meeting transcript.
+
+```json
+{
+  "as_of": "ISO-8601",
+  "working": 2,
+  "agents": [{
+    "role": "technical", "name": "Technical Analyst", "job": "…",
+    "status": "idle | working | error",
+    "task": "technical on BTCUSDT", "symbol": "BTCUSDT", "meeting_id": "mtg_…",
+    "busy_since": "ISO-8601 | null",
+    "last_action": "…", "last_at": "ISO-8601 | null",
+    "calls": 3, "errors": 0, "last_error": null,
+    "tokens_in": 5200, "tokens_out": 840, "active_calls": 1
+  }],
+  "events": [{
+    "seq": 6, "at": "ISO-8601", "role": "technical",
+    "kind": "start | done | error | note", "text": "…",
+    "symbol": "BTCUSDT", "meeting_id": "mtg_…"
+  }]
+}
+```
+
+`agents` always lists the 11 desk roles in display order; `events` is newest first and capped at 300. Without a running engine the response is `{"agents": [], "events": [], "working": 0}`.
+
 ### `GET /api/meetings?limit=50&status=` → `{"meetings":[{...}]}`
 
 ```json

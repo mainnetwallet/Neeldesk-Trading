@@ -14,6 +14,7 @@ const GLYPH: Record<string, string> = {
   desk: '▤',
   scanner: '⌕',
   meetings: '⚖',
+  agents: '◉',
   journal: '✎',
   performance: '◔',
   playbook: '☰',

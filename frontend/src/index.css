@@ -215,6 +215,28 @@
     position: relative;
   }
 
+  .agent-dot {
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    border-radius: 9999px;
+    flex-shrink: 0;
+    background: var(--nd-text-muted);
+  }
+  .agent-dot[data-status='working'] {
+    background: var(--nd-accent);
+    animation: agent-pulse 1.2s ease-in-out infinite;
+  }
+  .agent-dot[data-status='error'] {
+    background: var(--nd-short);
+  }
+  @keyframes agent-pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.3; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .agent-dot[data-status='working'] { animation: none; }
+  }
   .panel-scroll {
     overflow-y: auto;
     overflow-x: hidden;

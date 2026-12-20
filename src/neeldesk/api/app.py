@@ -801,6 +801,17 @@ def create_app(
         return serialize(await _maybe_await(provider(limit)))
 
     # ----------------------------------------------------------------------
+    # Agents (live activity)
+    # ----------------------------------------------------------------------
+
+    @app.get("/api/agents")
+    async def agents(limit: int = 100) -> dict[str, Any]:
+        provider = service("agents_provider")
+        if provider is None:
+            return {"as_of": serialize(datetime.now(tz=UTC)), "working": 0, "agents": [], "events": []}
+        return serialize(await _maybe_await(provider(limit)))
+
+    # ----------------------------------------------------------------------
     # Meetings & journal
     # ----------------------------------------------------------------------
 

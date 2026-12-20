@@ -15,6 +15,9 @@
  */
 
 import type {
+  AgentEvent,
+  AgentRow,
+  AgentsResponse,
   AgentScore,
   AlertItem,
   BacktestRun,
@@ -1489,4 +1492,77 @@ export function mockTick(): number {
 export function resetMockState(): void {
   tick = 0;
   scenario = { mode: 'ok', liveEnabled: false, authenticated: true };
+}
+
+export function mockAgents(): AgentsResponse {
+  const now = Date.now();
+  const iso = (agoSeconds: number) => new Date(now - agoSeconds * 1000).toISOString();
+  const row = (
+    role: string,
+    name: string,
+    job: string,
+    over: Partial<AgentRow> = {},
+  ): AgentRow => ({
+    role,
+    name,
+    job,
+    status: 'idle',
+    task: null,
+    symbol: null,
+    meeting_id: null,
+    busy_since: null,
+    last_action: null,
+    last_at: null,
+    calls: 0,
+    errors: 0,
+    last_error: null,
+    tokens_in: 0,
+    tokens_out: 0,
+    active_calls: 0,
+    ...over,
+  });
+  const agents: AgentRow[] = [
+    row('scanner', 'Scanner', 'Picks candidate symbols and setups', {
+      last_action: 'Proposed BTCUSDT S1', last_at: iso(120), calls: 4,
+    }),
+    row('technical', 'Technical Analyst', 'Chart structure, indicators and a pre-vote', {
+      status: 'working', task: 'technical on BTCUSDT', symbol: 'BTCUSDT', meeting_id: 'mtg_demo',
+      busy_since: iso(6), active_calls: 1, calls: 3, tokens_in: 5200, tokens_out: 840,
+      last_action: 'Pre-vote LONG (0.62)', last_at: iso(40),
+    }),
+    row('orderflow', 'Order-Flow Analyst', 'Depth, aggressive flow and liquidity', {
+      status: 'working', task: 'orderflow on BTCUSDT', symbol: 'BTCUSDT', meeting_id: 'mtg_demo',
+      busy_since: iso(5), active_calls: 1, calls: 3, last_action: 'Bids stacked below 97', last_at: iso(41),
+    }),
+    row('derivatives', 'Derivatives Analyst', 'Funding, open interest, basis', {
+      last_action: 'Funding neutral, OI rising', last_at: iso(38), calls: 3,
+    }),
+    row('news', 'News Analyst', 'Headline and event risk; can block', {
+      last_action: 'No news provider configured', last_at: iso(39), calls: 3,
+    }),
+    row('bull', 'Bull Advocate', 'Argues the strongest LONG case'),
+    row('bear', 'Bear Advocate', 'Argues the strongest SHORT case'),
+    row('head_trader', 'Head Trader', 'Deciding vote and trade plan', {
+      last_action: 'Final vote LONG', last_at: iso(300), calls: 2,
+    }),
+    row('critic', 'Critic', 'Pre-mortem and hard veto', {
+      status: 'error', last_action: 'Failed: LLMError: timeout', last_at: iso(90),
+      errors: 1, last_error: 'LLMError: timeout', calls: 1,
+    }),
+    row('position_manager', 'Position Manager', 'Exposure report and position management', {
+      last_action: 'Flat, full margin available', last_at: iso(37), calls: 3,
+    }),
+    row('reviewer', 'Reviewer', 'Base rates and post-trade review', {
+      last_action: 'No history for S1/BTCUSDT', last_at: iso(36), calls: 3,
+    }),
+  ];
+  const events: AgentEvent[] = [
+    { seq: 6, at: iso(5), role: 'orderflow', kind: 'start', text: 'Started: orderflow on BTCUSDT', symbol: 'BTCUSDT', meeting_id: 'mtg_demo' },
+    { seq: 5, at: iso(6), role: 'technical', kind: 'start', text: 'Started: technical on BTCUSDT', symbol: 'BTCUSDT', meeting_id: 'mtg_demo' },
+    { seq: 4, at: iso(40), role: 'technical', kind: 'note', text: 'Pre-vote LONG (0.62)', symbol: 'BTCUSDT', meeting_id: 'mtg_demo' },
+    { seq: 3, at: iso(90), role: 'critic', kind: 'error', text: 'Failed: LLMError: timeout', symbol: 'ETHUSDT', meeting_id: 'mtg_prev' },
+    { seq: 2, at: iso(300), role: 'head_trader', kind: 'done', text: 'Answered head trader vote on ETHUSDT', symbol: 'ETHUSDT', meeting_id: 'mtg_prev' },
+    { seq: 1, at: iso(310), role: 'scanner', kind: 'note', text: 'Proposed ETHUSDT S2', symbol: 'ETHUSDT', meeting_id: 'mtg_prev' },
+  ];
+  return { as_of: new Date(now).toISOString(), working: 2, agents, events };
 }

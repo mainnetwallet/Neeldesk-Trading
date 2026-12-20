@@ -1007,3 +1007,47 @@ export interface AsyncResource<T> {
   /** Server-side freshness of the payload, when the contract supplies `quality`. */
   quality: DataQuality | null;
 }
+
+/* ------------------------------------------------------------------ */
+/* Agents (live activity)                                              */
+/* ------------------------------------------------------------------ */
+
+export type AgentStatus = 'idle' | 'working' | 'error';
+
+export interface AgentRow {
+  role: string;
+  name: string;
+  job: string;
+  status: AgentStatus;
+  /** What the agent is working on right now; null when idle. */
+  task: string | null;
+  symbol: string | null;
+  meeting_id: string | null;
+  busy_since: ISODate | null;
+  last_action: string | null;
+  last_at: ISODate | null;
+  calls: number;
+  errors: number;
+  last_error: string | null;
+  tokens_in: number;
+  tokens_out: number;
+  active_calls: number;
+}
+
+export interface AgentEvent {
+  seq: number;
+  at: ISODate;
+  role: string;
+  kind: 'start' | 'done' | 'error' | 'note' | string;
+  text: string;
+  symbol: string | null;
+  meeting_id: string | null;
+}
+
+/** `GET /api/agents`: the roster and a newest-first activity feed. */
+export interface AgentsResponse {
+  as_of: ISODate;
+  working: number;
+  agents: AgentRow[];
+  events: AgentEvent[];
+}

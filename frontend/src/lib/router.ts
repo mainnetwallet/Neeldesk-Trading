@@ -8,7 +8,7 @@ import { useCallback, useEffect, useState } from 'react';
  *    hash routes need no server fallback at all;
  *  • the whole router is ~60 lines, which keeps the density-critical bundle small.
  *
- * Routes: #/desk · #/scanner · #/meetings · #/meetings/:id · #/journal ·
+ * Routes: #/desk · #/scanner · #/meetings · #/meetings/:id · #/agents · #/journal ·
  *         #/performance · #/playbook · #/backtest · #/settings · #/login
  */
 
@@ -16,6 +16,7 @@ export type RouteName =
   | 'desk'
   | 'scanner'
   | 'meetings'
+  | 'agents'
   | 'journal'
   | 'performance'
   | 'playbook'
@@ -33,6 +34,7 @@ const NAV: RouteName[] = [
   'desk',
   'scanner',
   'meetings',
+  'agents',
   'journal',
   'performance',
   'playbook',
@@ -82,6 +84,7 @@ export const NAV_ITEMS: { name: RouteName; label: string; hint: string }[] = [
   { name: 'desk', label: 'Desk', hint: 'Live desk: 9 panels, zero scroll' },
   { name: 'scanner', label: 'Scanner', hint: 'Ranked universe and setup candidates' },
   { name: 'meetings', label: 'Meetings', hint: '11-agent trade meetings, transcripts, votes' },
+  { name: 'agents', label: 'Agents', hint: 'Live: which agent is doing what' },
   { name: 'journal', label: 'Journal', hint: 'Closed trades, realised PnL, reviews' },
   { name: 'performance', label: 'Performance', hint: 'AI vs code-only shadow vs buy-and-hold' },
   { name: 'playbook', label: 'Playbook', hint: 'Setups, challenger rules, agent scores' },

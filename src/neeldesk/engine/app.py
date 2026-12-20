@@ -33,6 +33,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
+from neeldesk.agents.activity import AgentActivityTracker
 from neeldesk.config import Book, Direction, NeeldeskEnv, Settings
 from neeldesk.db import DatabaseInfo, probe_database, session_factory
 from neeldesk.engine.loop import FastLoop
@@ -115,6 +116,8 @@ class EngineRuntime:
             alert=self._alert,
         )
         self.filters: dict[str, SymbolFilters] = {}
+        #: Live "which agent is doing what" feed behind the dashboard's Agents page.
+        self.agent_activity = AgentActivityTracker()
         self.executors: dict[Book, Executor] = {}
         self.rest: Any | None = None
         self.ws: Any | None = None
@@ -352,6 +355,7 @@ class EngineRuntime:
                 self.llm,
                 validator=self.validator,
                 news_provider_configured=self.settings.news_configured,
+                activity=self.agent_activity,
             )
             logger.info("AI meeting layer ready (model %s)", self.settings.openai_model)
         except Exception as exc:
@@ -817,6 +821,7 @@ class EngineRuntime:
             "llm": self.llm,
             "alerts": self,
             "feeds": self.ws,
+            "agents_provider": self.agent_activity.snapshot,
             "market_strip": self.market_strip,
             "chart_provider": self.chart_payload,
             "depth_provider": self.depth_payload,

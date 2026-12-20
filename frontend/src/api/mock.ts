@@ -26,6 +26,7 @@ import {
   mockFills,
   mockLiveGate,
   mockMeeting,
+  mockAgents,
   mockMeetings,
   mockOrders,
   mockAlgoOrders,
@@ -264,6 +265,7 @@ export async function mockRequest<T>(path: string, init: MockRequestInit = {}): 
   if (route === '/api/execution-feed') return mockExecutionFeed(Number(q.get('limit') ?? 60)) as T;
 
   // ---- §6 meetings & journal ---------------------------------------
+  if (route === '/api/agents') return mockAgents() as T;
   if (route === '/api/meetings') return mockMeetings() as T;
   if (route.startsWith('/api/meetings/')) return mockMeeting(route.split('/')[3] ?? '') as T;
   if (route === '/api/journal') return mockJournal() as T;

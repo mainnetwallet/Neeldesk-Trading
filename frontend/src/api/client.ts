@@ -42,6 +42,7 @@ import type {
   LogsResponse,
   MarketStripResponse,
   MeetingView,
+  AgentsResponse,
   MeetingsResponse,
   OkResponse,
   OrdersResponse,
@@ -253,6 +254,11 @@ export const api = {
 
   executionFeed: (limit = 60, signal?: AbortSignal) =>
     apiRequest<ExecutionFeedResponse>(`/api/execution-feed${buildQuery({ limit })}`, { signal }),
+
+  /* ---- Agents (live activity) ------------------------------------ */
+
+  agents: (limit = 100, signal?: AbortSignal) =>
+    apiRequest<AgentsResponse>(`/api/agents${buildQuery({ limit })}`, { signal }),
 
   /* ---- §6 Meetings & journal ------------------------------------- */
 

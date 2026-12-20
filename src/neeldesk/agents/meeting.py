@@ -35,6 +35,7 @@ from decimal import Decimal
 from enum import Enum
 from typing import Any
 
+from neeldesk.agents.activity import AgentActivityTracker
 from neeldesk.agents.llm import LLMError, LLMResult, LLMUnavailable, OpenAIClient
 from neeldesk.agents.prompts import PROMPT_VERSION, build_system_prompt
 from neeldesk.agents.schemas import (
@@ -185,8 +186,13 @@ class MeetingRunner:
         max_debate_rounds: int = 2,
         min_voters: int = 3,
         news_provider_configured: bool = False,
+        activity: AgentActivityTracker | None = None,
     ) -> None:
         self.client = client
+        #: Optional live "who is doing what" feed for the dashboard's Agents page.
+        self.activity = activity
+        self._symbol: str | None = None
+        self._meeting_id: str | None = None
         self.validator = validator or OrderValidator()
         self.max_debate_rounds = max(1, min(int(max_debate_rounds), 2))
         self.min_voters = min(4, max(1, int(min_voters)))
@@ -204,6 +210,8 @@ class MeetingRunner:
             status=MeetingStatus.RUNNING,
         )
         self._seq = 0
+        self._symbol = request.symbol
+        self._meeting_id = request.meeting_id
         try:
             await self._run_stages(request, outcome)
         except asyncio.TimeoutError:
@@ -936,18 +944,48 @@ class MeetingRunner:
         model_cls = model_for(key)
         schema = schema_for(key)
         dedupe = f"{meeting_id}:{role}:{round_no}:{dedupe_suffix}" if dedupe_suffix else None
-        result: LLMResult = await self.client.call(
-            role=role,
-            meeting_id=meeting_id,
-            system=build_system_prompt(role),
-            user=user,
-            schema=schema,
-            schema_name=key.replace(":", "_"),
-            priority=priority,
-            images=images,
-            dedupe_key=dedupe,
-            timeout_seconds=timeout_seconds,
-        )
+        activity = self.activity
+        symbol = self._symbol
+        if activity is not None:
+            task = key.replace("_", " ").replace(":", " / ")
+            activity.started(
+                role,
+                task=f"{task} on {symbol}" if symbol else task,
+                symbol=symbol,
+                meeting_id=meeting_id,
+            )
+        try:
+            result: LLMResult = await self.client.call(
+                role=role,
+                meeting_id=meeting_id,
+                system=build_system_prompt(role),
+                user=user,
+                schema=schema,
+                schema_name=key.replace(":", "_"),
+                priority=priority,
+                images=images,
+                dedupe_key=dedupe,
+                timeout_seconds=timeout_seconds,
+            )
+        except BaseException as exc:
+            if activity is not None:
+                activity.failed(
+                    role,
+                    error=f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__,
+                    symbol=symbol,
+                    meeting_id=meeting_id,
+                )
+            raise
+        if activity is not None:
+            activity.finished(
+                role,
+                summary=f"Answered {key.replace('_', ' ').replace(':', ' / ')}"
+                + (f" on {symbol}" if symbol else ""),
+                symbol=symbol,
+                meeting_id=meeting_id,
+                tokens_in=getattr(result, "tokens_in", 0) or 0,
+                tokens_out=getattr(result, "tokens_out", 0) or 0,
+            )
         if result.parsed is None:
             raise LLMError(f"{role} returned no parsable payload")
         payload = dict(result.parsed)
@@ -967,6 +1005,8 @@ class MeetingRunner:
         payload: dict[str, Any] | None = None,
     ) -> None:
         self._seq += 1
+        if self.activity is not None and summary:
+            self.activity.note(role, summary, symbol=self._symbol, meeting_id=self._meeting_id)
         outcome.transcript.append(
             TranscriptEntry(
                 seq=self._seq,

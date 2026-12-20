@@ -32,6 +32,7 @@ import { KillSwitchModal, LiveConfirmModal, LoginModal, ReauthModal } from './co
 import { DeskPage } from './pages/DeskPage';
 import { ScannerPage } from './pages/ScannerPage';
 import { MeetingsPage } from './pages/MeetingsPage';
+import { AgentsPage } from './pages/AgentsPage';
 import { JournalPage } from './pages/JournalPage';
 import { PerformancePage } from './pages/PerformancePage';
 import { PlaybookPage } from './pages/PlaybookPage';
@@ -397,6 +398,8 @@ export function App() {
               <ScannerPage />
             ) : route.name === 'meetings' ? (
               <MeetingsPage meetingId={route.params[0] ?? null} onNavigate={navigate} />
+            ) : route.name === 'agents' ? (
+              <AgentsPage onNavigate={navigate} />
             ) : route.name === 'journal' ? (
               <JournalPage />
             ) : route.name === 'performance' ? (
