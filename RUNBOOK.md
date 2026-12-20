@@ -31,7 +31,10 @@ picks one: `demo`/`testnet` -> DEMO set, `prod` -> LIVE set. To go live set `NEE
 `ALLOW_LIVE=true` and the `BINANCE_LIVE_*` key, restart, run `preflight`, then switch LIVE on in the
 dashboard. To go back to testing set `NEELDESK_ENV=demo` and restart. Keys are never shared between the sets: the DEMO key is only ever used for demo, the LIVE key only for
 prod. Leave `BINANCE_REST_URL` and `BINANCE_WS_URL` empty: when set they override both URL sets and the
-switch stops working. Changing the environment or key invalidates the stored preflight.
+switch stops working. Demo and live also use different databases (`DATABASE_DEMO_URL` / `DATABASE_LIVE_URL`, chosen the same
+way; live must be PostgreSQL). A database is stamped on its first start and refuses to start under the other
+kind of environment, so demo history, `live_enabled`, the kill-switch state and the risk governor's day
+baseline can never leak into the real account. Changing the environment or key invalidates the stored preflight.
 
 ### Checklist before the first LIVE trade
 

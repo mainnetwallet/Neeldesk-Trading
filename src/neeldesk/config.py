@@ -253,12 +253,19 @@ class Settings(BaseSettings):
     meeting_disabled_agents: str = Field(default="", alias="MEETING_DISABLED_AGENTS")
 
     # -- 5. Database -------------------------------------------------------
-    database_url: str = Field(
-        # Local-development default only. It points at 127.0.0.1 and the password is a
-        # deliberate placeholder; production MUST set DATABASE_URL in .env.
-        default="postgresql+psycopg://neeldesk:CHANGE_ME_LOCAL_ONLY@127.0.0.1:5432/neeldesk",
-        alias="DATABASE_URL",
+    # A DEMO and a LIVE database, selected by NEELDESK_ENV like the Binance sets.  ``DATABASE_URL``
+    # is an optional override of the selected one (an old .env that sets it keeps working; the
+    # database environment stamp still refuses to mix a demo and a live database).
+    database_demo_url: str = Field(
+        default="sqlite+aiosqlite:///./neeldesk.db", alias="DATABASE_DEMO_URL"
     )
+    database_live_url: str = Field(
+        # Local-development default only. It points at 127.0.0.1 and the password is a
+        # deliberate placeholder; production MUST set DATABASE_LIVE_URL in .env.
+        default="postgresql+psycopg://neeldesk:CHANGE_ME_LOCAL_ONLY@127.0.0.1:5432/neeldesk",
+        alias="DATABASE_LIVE_URL",
+    )
+    database_url: str = Field(default="", alias="DATABASE_URL")
     test_database_url: str = Field(
         default="sqlite+aiosqlite:///./test_neeldesk.db", alias="TEST_DATABASE_URL"
     )
@@ -429,6 +436,11 @@ class Settings(BaseSettings):
         }.items():
             if not getattr(self, field_name):
                 object.__setattr__(self, field_name, value)
+
+        if not self.database_url:
+            object.__setattr__(
+                self, "database_url", self.database_live_url if live else self.database_demo_url
+            )
 
         set_name = "LIVE" if live else "DEMO"
         mode_key = self.binance_live_api_key if live else self.binance_demo_api_key

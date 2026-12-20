@@ -1662,6 +1662,12 @@ async def _start_async(args: argparse.Namespace, console: Console, root: Path) -
         from neeldesk.db.migrations import ensure_seed_rows, run_migrations
 
         result = await run_migrations(engine)
+        from neeldesk.db.environment import DatabaseEnvironmentError, assert_database_environment
+
+        try:
+            await assert_database_environment(engine, settings.neeldesk_env)
+        except DatabaseEnvironmentError as exc:
+            raise CliError(str(exc)) from exc
         await ensure_seed_rows(engine, paper_balance=str(settings.paper_start_balance))
         console.ok(
             f"Migrations applied (schema version {result.version}; "
