@@ -159,6 +159,16 @@ class AuthManager:
                 "A session secret is required; run `neeldesk setup` so SESSION_SECRET_KEY "
                 "is generated and stored in .env."
             )
+        if not self.configured:
+            # A dashboard nobody can sign into is a dead end for the operator, and a
+            # *blocked* dashboard looks identical to a broken one. Say so once, loudly,
+            # with the fix, instead of failing silently at the login form.
+            logger.critical(
+                "No dashboard password is configured (DASHBOARD_ADMIN_PASSWORD and "
+                "DASHBOARD_PASSWORD_HASH are both empty), so every login will be "
+                "rejected. Set DASHBOARD_ADMIN_PASSWORD in .env, or run `neeldesk setup` "
+                "to generate a password hash."
+            )
 
     # -- password ----------------------------------------------------------
     def set_password(self, password: str) -> str:

@@ -30,7 +30,9 @@ export function LeftNav({ active, criticalAlerts, executionMode, killState }: Le
       aria-label="Primary navigation"
       data-testid="leftnav"
     >
-      <ul className="list-none m-0 p-0 flex-1 overflow-y-auto max-[480px]:flex max-[480px]:flex-row max-[480px]:overflow-x-auto max-[480px]:flex-none">
+      {/* `min-w-0` is required for `overflow-x-auto` to clip: without it the flex row sizes
+          to its content and widens the whole document beyond the 390px viewport. */}
+      <ul className="list-none m-0 p-0 flex-1 min-w-0 overflow-y-auto max-[480px]:flex max-[480px]:flex-row max-[480px]:overflow-x-auto max-[480px]:flex-none max-[480px]:w-full">
         {NAV_ITEMS.map((item) => {
           const isActive = item.name === active;
           return (

@@ -113,6 +113,26 @@ def create_app(
     usable while the engine is still starting.
     """
     services = services or {}
+
+    # The CLI constructs this app *before* the engine runtime, so the runtime
+    # publishes itself process-wide (see neeldesk.engine.app.set_active_runtime)
+    # and we resolve it lazily on first use.  Services passed explicitly always
+    # win, which is what the tests rely on.
+    def resolve_services() -> dict[str, Any]:
+        if state["services"]:
+            return state["services"]
+        try:
+            from neeldesk.engine.app import get_active_runtime
+
+            runtime = get_active_runtime()
+        except Exception:  # pragma: no cover - engine not installed
+            return {}
+        if runtime is None:
+            return {}
+        state["services"] = runtime.services()
+        state["services"]["kill_switch"] = runtime.kill_switch
+        return state["services"]
+
     state = {
         "settings": settings,
         "services": services,
@@ -178,10 +198,10 @@ def create_app(
     # ----------------------------------------------------------------------
 
     def service(name: str) -> Any:
-        return state["services"].get(name)
+        return resolve_services().get(name)
 
     def require_service(name: str) -> Any:
-        value = state["services"].get(name)
+        value = resolve_services().get(name)
         if value is None:
             raise HTTPException(
                 status_code=503,
@@ -244,52 +264,54 @@ def create_app(
             return serialize(value.model_dump(mode="json"))
         return str(value)
 
-    def book_view(book: Book) -> dict[str, Any]:
-        executor = service("executors")
-        # A book may legitimately be absent (LIVE before the exchange client is
-        # wired) or explicitly None; both must render as a flat, disabled book
-        # rather than raising.
-        if not executor or executor.get(book) is None:
-            return {
-                "book": book.value,
-                "enabled": False,
-                "equity": "0",
-                "cash": "0",
-                "unrealized": "0",
-                "realized_today": "0",
-                "day_pnl": "0",
-                "peak_equity": "0",
-                "drawdown_pct": 0.0,
-                "fees_paid": "0",
-                "funding_paid": "0",
-                "margin_used": "0",
-                "available_margin": "0",
-                "open_positions": 0,
-                "loss_at_stop": "0",
-                "exposure_pct": 0.0,
-                "foreign_positions": 0,
-            }
-        snapshot = state["services"].get("book_snapshots", {}).get(book)
-        if snapshot is None:
-            return {
-                "book": book.value,
-                "enabled": bool(executor[book].enabled),
-                "equity": "0",
-                "cash": "0",
-                "unrealized": "0",
-                "realized_today": "0",
-                "day_pnl": "0",
-                "peak_equity": "0",
-                "drawdown_pct": 0.0,
-                "fees_paid": "0",
-                "funding_paid": "0",
-                "margin_used": "0",
-                "available_margin": "0",
-                "open_positions": 0,
-                "loss_at_stop": "0",
-                "exposure_pct": 0.0,
-                "foreign_positions": 0,
-            }
+    def kill_switch_of() -> Any:
+        if state["kill_switch"] is None:
+            state["kill_switch"] = resolve_services().get("kill_switch")
+        return state["kill_switch"]
+
+    def empty_book_view(book: Book) -> dict[str, Any]:
+        return {
+            "book": book.value,
+            "enabled": False,
+            "equity": "0",
+            "cash": "0",
+            "unrealized": "0",
+            "realized_today": "0",
+            "day_pnl": "0",
+            "peak_equity": "0",
+            "drawdown_pct": 0.0,
+            "fees_paid": "0",
+            "funding_paid": "0",
+            "margin_used": "0",
+            "available_margin": "0",
+            "open_positions": 0,
+            "loss_at_stop": "0",
+            "exposure_pct": 0.0,
+            "foreign_positions": 0,
+        }
+
+    async def book_view(book: Book) -> dict[str, Any]:
+        """Live equity and exposure for one book.
+
+        Reads the executor directly.  An earlier version looked up a
+        ``book_snapshots`` cache that nothing ever populated, so every book
+        reported ``enabled=false, equity=0`` even while the PAPER book was on with
+        a funded balance — the dashboard looked dead while trading was live.
+
+        A book that is absent (LIVE before its client is wired) or explicitly
+        ``None`` still renders as a flat, disabled book rather than raising.
+        """
+        executors = service("executors")
+        executor = executors.get(book) if executors else None
+        if executor is None:
+            return empty_book_view(book)
+        try:
+            snapshot = await executor.snapshot()
+        except Exception as exc:
+            logger.warning("Snapshot failed for the %s book: %s", book.value, exc)
+            view = empty_book_view(book)
+            view["enabled"] = bool(getattr(executor, "enabled", False))
+            return view
         return serialize(snapshot)
 
     def live_gate() -> dict[str, Any]:
@@ -443,7 +465,7 @@ def create_app(
     @app.get("/api/status")
     async def status(request: Request) -> dict[str, Any]:
         state["_current_session"] = session_of(request)
-        kill_switch = state["kill_switch"]
+        kill_switch = kill_switch_of()
         feeds = service("feeds")
         # Build the kill-switch block explicitly: the KillSwitch object itself has
         # no ``to_dict``, so a generic serialiser would stringify it and the UI
@@ -475,14 +497,14 @@ def create_app(
             "paused": state["pause"]["paused"],
             "pause_reason": state["pause"]["reason"],
             "feeds": serialize(feeds.snapshot()) if feeds is not None and hasattr(feeds, "snapshot") else {},
-            "books": [book_view(Book.PAPER), book_view(Book.LIVE)],
+            "books": [await book_view(Book.PAPER), await book_view(Book.LIVE)],
             "alerts": serialize(service("alerts").recent(20)) if service("alerts") else [],
             "ai": serialize(service("llm").stats()) if service("llm") else {},
         }
 
     @app.get("/api/books")
     async def books() -> dict[str, Any]:
-        return {"books": [book_view(Book.PAPER), book_view(Book.LIVE)]}
+        return {"books": [await book_view(Book.PAPER), await book_view(Book.LIVE)]}
 
     @app.get("/api/live/gate")
     async def live_gate_route(request: Request) -> dict[str, Any]:
@@ -576,7 +598,7 @@ def create_app(
 
     @app.get("/api/kill-switch")
     async def kill_status() -> dict[str, Any]:
-        kill_switch = state["kill_switch"]
+        kill_switch = kill_switch_of()
         if kill_switch is None:
             return {"state": "IDLE", "run_id": None, "since": None, "detail": None}
         return {

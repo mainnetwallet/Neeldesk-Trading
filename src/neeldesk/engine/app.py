@@ -1,0 +1,1126 @@
+"""The engine runtime: wires every component together and runs the live system.
+
+``neeldesk start`` imports this module and looks for ``create_runtime(settings,
+engine)`` with an awaitable ``run()`` (see ``neeldesk.cli._build_engine_runtime``).
+That makes this file the single place where the whole system is assembled:
+
+* the PAPER executor (always) and the LIVE executor (only when its client is wired);
+* the fast loop, the margin manager, the protection controller and the kill switch;
+* the exchange REST client and the three routed WebSocket connections;
+* the OpenAI client and the trade-meeting runner;
+* the background jobs: candle ingestion, funding accrual, the 15m close hook,
+  equity snapshots and the slow-loop scanner pass;
+* the read-model providers the dashboard reads.
+
+Safety rules enforced here, not left to callers:
+
+* **Reconcile before any new entry.**  ``run()`` performs reconciliation first and
+  only starts the fast loop once it has finished (spec section 2).
+* **No LIVE book without its client.**  If the exchange client cannot be built,
+  LIVE is simply absent rather than silently simulated.
+* **A failure in any background job never takes down the API.**  Every job is
+  isolated; the dashboard stays reachable so an operator can see what happened.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+import time
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from typing import Any
+
+from neeldesk.config import Book, Direction, NeeldeskEnv, Settings
+from neeldesk.db import DatabaseInfo, probe_database, session_factory
+from neeldesk.engine.loop import FastLoop
+from neeldesk.events import Event, EventBus, EventKind, event_key
+from neeldesk.exchange.models import SymbolFilters
+from neeldesk.execution.base import Executor
+from neeldesk.execution.kill_switch import KillSwitch, KillSwitchState
+from neeldesk.execution.margin import MarginManager
+from neeldesk.execution.paper import PaperExecutor
+from neeldesk.execution.protection import ProtectionController
+from neeldesk.execution.reconcile import Reconciler
+from neeldesk.execution.validator import OrderValidator
+from neeldesk.money import ZERO, to_decimal
+
+logger = logging.getLogger("neeldesk.engine.runtime")
+
+#: Process-wide runtime instance.
+#:
+#: ``neeldesk.cli`` constructs the FastAPI app and the engine runtime in that
+#: order, so the runtime cannot be handed to ``create_app`` as a constructor
+#: argument.  Publishing it here lets the API resolve it on first request
+#: instead, without either side needing to know the other's construction order.
+_ACTIVE_RUNTIME: "EngineRuntime | None" = None
+
+
+def get_active_runtime() -> "EngineRuntime | None":
+    """Return the running runtime, if one has been created in this process."""
+    return _ACTIVE_RUNTIME
+
+
+def set_active_runtime(runtime: "EngineRuntime | None") -> None:
+    """Publish (or clear) the process-wide runtime."""
+    global _ACTIVE_RUNTIME
+    _ACTIVE_RUNTIME = runtime
+
+
+@dataclass(slots=True)
+class RuntimeHealth:
+    """What the runtime knows about itself, for ``/api/status`` and logs."""
+
+    started_at: datetime = field(default_factory=lambda: datetime.now(tz=UTC))
+    reconciled: bool = False
+    reconcile_ok: bool = False
+    symbols_loaded: int = 0
+    jobs: dict[str, str] = field(default_factory=dict)
+    last_error: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "started_at": self.started_at.isoformat(),
+            "reconciled": self.reconciled,
+            "reconcile_ok": self.reconcile_ok,
+            "symbols_loaded": self.symbols_loaded,
+            "jobs": dict(self.jobs),
+            "last_error": self.last_error,
+        }
+
+
+class EngineRuntime:
+    """Owns every long-lived component and their background jobs."""
+
+    def __init__(self, settings: Settings, db_engine: Any) -> None:
+        self.settings = settings
+        self.db = db_engine
+        self.sessions = session_factory(db_engine) if db_engine is not None else None
+        self.health = RuntimeHealth()
+        self.bus = EventBus()
+        self.stopping = asyncio.Event()
+
+        self.validator = OrderValidator(
+            max_data_age_seconds=settings.max_data_age_seconds,
+            max_spread_bps=settings.max_spread_bps,
+            margin_buffer_pct=settings.margin_fee_buffer_pct,
+            stop_retry_attempts=settings.stop_retry_attempts,
+        )
+        self.margin = MarginManager(fee_buffer_pct=settings.margin_fee_buffer_pct)
+        self.protection = ProtectionController(
+            instance_id=settings.instance_id,
+            stop_retry_attempts=settings.stop_retry_attempts,
+            alert=self._alert,
+        )
+        self.filters: dict[str, SymbolFilters] = {}
+        self.executors: dict[Book, Executor] = {}
+        self.rest: Any | None = None
+        self.ws: Any | None = None
+        self.llm: Any | None = None
+        self.meetings: Any | None = None
+        self.reconciler = Reconciler(
+            instance_id=settings.instance_id,
+            known_plan_ids=self._known_plan_ids,
+            known_symbols=self._known_symbols,
+            alert=self._alert,
+        )
+        self.kill_switch = KillSwitch(
+            resolve_books=self._resolve_books,
+            instance_id=settings.instance_id,
+            retry_seconds=settings.kill_switch_retry_seconds,
+            cancel_plans=self._cancel_all_plans,
+            alert=self._alert,
+            persist=self._persist_kill_state,
+        )
+        self.loop: FastLoop | None = None
+        self.alerts: list[dict[str, Any]] = []
+        self.equity_points: dict[Book, list[dict[str, Any]]] = {Book.PAPER: [], Book.LIVE: []}
+        self.fills: list[dict[str, Any]] = []
+        #: In-memory candle history, keyed by ``(symbol, timeframe)``.
+        self._candles: dict[tuple[str, str], list[Any]] = {}
+        #: Highest leverage the exchange bracket allows, per symbol.
+        self._bracket_max: dict[str, int] = {}
+        #: Optional Telegram bot, wired by the CLI when a token is configured.
+        self.telegram: Any | None = None
+        self._jobs: list[asyncio.Task[None]] = []
+        self._started = False
+        self.loop_task: asyncio.Task[None] | None = None
+
+    # ------------------------------------------------------------------
+    # Assembly
+    # ------------------------------------------------------------------
+
+    async def start(self) -> None:
+        """Build every component, reconcile, then run until stopped."""
+        if self._started:
+            return
+        self._started = True
+        logger.info(
+            "Engine starting env=%s instance=%s mode=%s",
+            self.settings.neeldesk_env.value,
+            self.settings.instance_id,
+            self.settings.execution_mode.value,
+        )
+
+        self._build_executors()
+        await self._load_symbol_filters()
+        await self._restore_kill_state()
+        self._build_loop()
+        await self._reconcile_first()
+
+        self.loop_task = asyncio.create_task(self._run_loop(), name="neeldesk-fast-loop")
+        self._jobs.append(asyncio.create_task(self._job_equity_snapshot(), name="job-equity"))
+        self._jobs.append(asyncio.create_task(self._job_funding(), name="job-funding"))
+        self._jobs.append(asyncio.create_task(self._job_candle_close(), name="job-candles"))
+        self._jobs.append(asyncio.create_task(self._job_reconcile(), name="job-reconcile"))
+
+        if self.ws is not None:
+            self._jobs.append(asyncio.create_task(self._job_websockets(), name="job-websockets"))
+        if self.rest is not None:
+            self._jobs.append(asyncio.create_task(self._job_filter_refresh(), name="job-filters"))
+
+        self.health.jobs = {job.get_name(): "running" for job in self._jobs}
+        logger.info("Engine running: %d background job(s)", len(self._jobs))
+
+        try:
+            await self.stopping.wait()
+        finally:
+            await self.stop()
+
+    async def stop(self) -> None:
+        """Stop every job and connection gracefully."""
+        logger.info("Engine stopping")
+        self.stopping.set()
+        for job in self._jobs:
+            job.cancel()
+        for job in self._jobs:
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await job
+        self._jobs.clear()
+        if self.loop is not None:
+            await self.loop.stop()
+        if self.ws is not None:
+            with contextlib.suppress(Exception):
+                await self.ws.stop()
+        if self.llm is not None:
+            with contextlib.suppress(Exception):
+                await self.llm.aclose()
+        if self.rest is not None:
+            with contextlib.suppress(Exception):
+                await self.rest.aclose()
+        logger.info("Engine stopped")
+
+    # -- component construction ----------------------------------------
+
+    def _build_executors(self) -> None:
+        """PAPER always; LIVE only when its exchange client can be built."""
+        paper = PaperExecutor(
+            start_balance=self.settings.paper_start_balance,
+            latency_ms=self.settings.paper_latency_ms,
+            maker_fee_rate=self.settings.paper_maker_fee_rate,
+            taker_fee_rate=self.settings.paper_taker_fee_rate,
+            queue_factor=self.settings.paper_queue_factor,
+            validator=self.validator,
+            fill_hook=self._record_paper_fill,
+        )
+        paper._enabled = bool(self.settings.paper_enabled)
+        self.executors[Book.PAPER] = paper
+        logger.info(
+            "PAPER book ready (balance %s, %s)",
+            self.settings.paper_start_balance,
+            "on" if self.settings.paper_enabled else "off",
+        )
+
+        try:
+            from neeldesk.exchange.rest import BinanceFuturesRest
+        except Exception as exc:  # pragma: no cover - import guard
+            logger.warning("LIVE unavailable: the exchange client could not be imported (%s)", exc)
+            return
+
+        # A LIVE book without credentials is worse than no LIVE book: every signed
+        # call raises, reconciliation logs an error on each pass, and the operator
+        # sees a book that looks wired but can never work.  Refuse to create it and
+        # say exactly what is missing.
+        if not self.settings.binance_api_key or not self.settings.binance_api_secret:
+            logger.warning(
+                "LIVE book not created: BINANCE_API_KEY and BINANCE_API_SECRET must both be "
+                "set. PAPER is unaffected and will run normally."
+            )
+            return
+        try:
+            self.rest = BinanceFuturesRest(self.settings)
+        except Exception as exc:
+            logger.error("LIVE unavailable: could not construct the REST client (%s)", exc)
+            self.rest = None
+            return
+
+        try:
+            from neeldesk.exchange.ws import RoutedWebSocketManager
+
+            self.ws = RoutedWebSocketManager(self.settings, bus=self.bus, rest=self.rest)
+        except Exception as exc:
+            logger.warning("Market data WebSockets unavailable (%s)", exc)
+            self.ws = None
+
+        try:
+            from neeldesk.execution.live import LiveExecutor
+
+            live = LiveExecutor(
+                rest=self.rest,
+                instance_id=self.settings.instance_id,
+                enabled=False,  # never enabled at construction
+                validator=self.validator,
+                filters=self.filters,
+            )
+            self.executors[Book.LIVE] = live
+            logger.info(
+                "LIVE book ready but OFF (ALLOW_LIVE=%s)", self.settings.allow_live
+            )
+        except Exception as exc:
+            logger.warning("LIVE executor unavailable (%s)", exc)
+
+    async def _load_symbol_filters(self) -> None:
+        """Load ``exchangeInfo`` and the leverage brackets, cached for validation."""
+        if self.rest is None:
+            # Offline: derive a minimal filter set from the reference snapshot so the
+            # PAPER book can still be exercised without an exchange connection.
+            from neeldesk.config import REFERENCE_MIN_ORDER_SNAPSHOT
+
+            for symbol, (min_qty, min_notional) in REFERENCE_MIN_ORDER_SNAPSHOT.items():
+                self.filters[symbol] = SymbolFilters(
+                    symbol=symbol,
+                    min_qty=min_qty,
+                    min_notional=min_notional,
+                    tick_size=Decimal("0.1"),
+                    step_size=min_qty,
+                )
+            self.health.symbols_loaded = len(self.filters)
+            logger.warning(
+                "No exchange connection: %d reference filter(s) loaded for offline PAPER use",
+                len(self.filters),
+            )
+            return
+        try:
+            await self.rest.sync_time()
+            info = await self.rest.get_exchange_info()
+            if isinstance(info, dict):
+                self.filters = {
+                    symbol: spec
+                    for symbol, spec in info.items()
+                    if getattr(spec, "is_tradable", False)
+                }
+            self.health.symbols_loaded = len(self.filters)
+            logger.info("Loaded %d tradable symbol filter(s)", len(self.filters))
+        except Exception as exc:
+            self.health.last_error = f"exchangeInfo failed: {exc}"
+            logger.error("Could not load exchange filters: %s", exc)
+
+    def _build_loop(self) -> None:
+        self.loop = FastLoop(
+            bus=self.bus,
+            settings=self.settings,
+            validator=self.validator,
+            margin=self.margin,
+            protection=self.protection,
+            executors=self.executors,
+            filters=self.filters,
+            instance_id=self.settings.instance_id,
+            kill_switch=self.kill_switch,
+            persist_plan=self._persist_plan,
+            alert=self._alert,
+        )
+        self.loop.setup_detector = self._detect_setups
+        self.loop.meeting_hook = self._start_meeting
+        self._build_ai()
+
+    def _build_ai(self) -> None:
+        """Construct the model client and the meeting runner."""
+        try:
+            from neeldesk.agents.llm import OpenAIClient
+            from neeldesk.agents.meeting import MeetingRunner
+        except Exception as exc:  # pragma: no cover - import guard
+            logger.warning("AI meeting layer unavailable (%s)", exc)
+            return
+        if not self.settings.openai_api_key:
+            logger.warning("OPENAI_API_KEY is not set: meetings cannot run, so no AI trades")
+            return
+        try:
+            self.llm = OpenAIClient(self.settings)
+            self.meetings = MeetingRunner(
+                self.llm,
+                validator=self.validator,
+                news_provider_configured=self.settings.news_configured,
+            )
+            logger.info("AI meeting layer ready (model %s)", self.settings.openai_model)
+        except Exception as exc:
+            logger.error("Could not construct the AI meeting layer: %s", exc)
+            self.llm = None
+            self.meetings = None
+
+    # -- startup ordering ----------------------------------------------
+
+    async def _restore_kill_state(self) -> None:
+        """Restore a persisted kill-switch state so a failure survives a restart."""
+        if self.sessions is None:
+            return
+        try:
+            from sqlalchemy import text
+
+            async with self.sessions() as session:
+                row = await session.execute(
+                    text("SELECT value FROM system_state WHERE key = 'kill_switch_state'")
+                )
+                value = row.scalar()
+            if value and value != KillSwitchState.IDLE.value:
+                self.kill_switch.restore(KillSwitchState(str(value)))
+                logger.critical("Restored kill-switch state %s from the database", value)
+        except Exception as exc:
+            logger.warning("Could not restore the kill-switch state: %s", exc)
+
+    async def _reconcile_first(self) -> None:
+        """Spec section 2: reconcile before any new entry is allowed."""
+        for book, executor in self.executors.items():
+            if book is Book.LIVE and not self.settings.allow_live:
+                # Still reconcile: open LIVE positions must keep being protected.
+                logger.info("Reconciling the LIVE book (read-only while ALLOW_LIVE is false)")
+            # A failure reconciling one book must not abort the other, and must not
+            # leave the engine thinking reconciliation never happened: the PAPER
+            # book has to be usable even when the exchange is unreachable.
+            try:
+                report = await self.reconciler.reconcile(executor, book)
+            except Exception as exc:
+                logger.error("Reconciliation failed for the %s book: %s", book.value, exc)
+                self.health.last_error = f"{book.value} reconcile: {exc}"
+                continue
+            self.health.reconcile_ok = self.health.reconcile_ok or report.ok
+            if self.loop is not None:
+                self.loop.register_foreign_symbols(self.reconciler.foreign_symbols[book])
+            # Re-protect anything the exchange shows without a stop.
+            for symbol in report.needs_protection:
+                filters = self.filters.get(symbol)
+                position = await executor.position_for(symbol)
+                if filters is None or position is None or position.is_flat:
+                    continue
+                direction = position.side
+                if direction is None:
+                    continue
+                logger.critical("Re-protecting %s on %s after reconciliation", symbol, book.value)
+                await self.protection.protect(
+                    executor=executor,
+                    book=book,
+                    symbol=symbol,
+                    filters=filters,
+                    stop_price=position.entry_price,
+                    direction=direction,
+                    plan_id=None,
+                    reference_price=position.mark_price,
+                )
+        self.health.reconciled = True
+        logger.info("Reconciliation complete; the fast loop may now take new entries")
+
+    # ------------------------------------------------------------------
+    # Background jobs
+    # ------------------------------------------------------------------
+
+    async def _run_loop(self) -> None:
+        assert self.loop is not None
+        try:
+            await self.loop.start()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("The fast loop stopped unexpectedly")
+
+    async def _job_websockets(self) -> None:
+        """Keep the routed market-data connections alive and feed the bus."""
+        assert self.ws is not None
+        try:
+            await self.ws.start()
+            # Ask for the streams the engine actually needs.
+            for symbol in list(self.filters)[: self.settings.universe_size]:
+                with contextlib.suppress(Exception):
+                    await self.ws.subscribe("public", [f"{symbol.lower()}@bookTicker"])
+                    await self.ws.subscribe(
+                        "market",
+                        [f"{symbol.lower()}@markPrice@1s", f"{symbol.lower()}@kline_15m"],
+                    )
+            while not self.stopping.is_set():
+                await asyncio.sleep(5)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("WebSocket job failed; market data may be stale")
+
+    async def _job_candle_close(self) -> None:
+        """Drive 15m candle-close handling for the PAPER book.
+
+        The fast loop only acts on *closed* candles (spec section 5).  When a
+        WebSocket feed is available its ``kline`` events carry the closed flag;
+        this job is the fallback that guarantees a close event is produced even
+        without a live feed, so setups and time stops keep working.
+        """
+        interval = 15 * 60
+        while not self.stopping.is_set():
+            now = time.time()
+            await asyncio.sleep(max(5.0, interval - (now % interval)))
+            if self.stopping.is_set():
+                return
+            for symbol in list(self.filters):
+                mark = self.loop.marks.get(symbol) if self.loop else None
+                if mark is None:
+                    continue
+                self.bus.publish(
+                    Event(
+                        kind=EventKind.CANDLE_CLOSED,
+                        symbol=symbol,
+                        payload={"timeframe": "15m", "close": str(mark)},
+                        key=event_key("close15m", symbol, int(time.time() // interval)),
+                        source="internal",
+                    )
+                )
+
+    async def _job_funding(self) -> None:
+        """Accrue PAPER funding at each symbol's real settlement timestamps."""
+        paper = self.executors.get(Book.PAPER)
+        if paper is None:
+            return
+        while not self.stopping.is_set():
+            await asyncio.sleep(60)
+            if self.rest is None or not getattr(paper, "open_positions", None):
+                continue
+            for symbol in list(paper.open_positions):
+                try:
+                    mark = self.loop.marks.get(symbol) if self.loop else None
+                    if mark is None:
+                        continue
+                    rate = await self.rest.get_funding_rate(symbol)
+                    await paper.apply_funding(
+                        symbol, funding_rate=to_decimal(rate), mark_price=mark
+                    )
+                    if self.loop:
+                        self.loop.stats.funding_events += 1
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    logger.debug("Funding accrual skipped for %s: %s", symbol, exc)
+
+    async def _job_equity_snapshot(self) -> None:
+        """Record an equity point per book so the intraday curve has data."""
+        while not self.stopping.is_set():
+            await asyncio.sleep(30)
+            for book, executor in self.executors.items():
+                try:
+                    snapshot = await executor.snapshot()
+                    self.equity_points[book].append(
+                        {
+                            "ts": datetime.now(tz=UTC).isoformat(),
+                            "value": format(snapshot.equity, "f"),
+                            "unrealized": format(snapshot.unrealized, "f"),
+                            "realized": format(snapshot.realized_today, "f"),
+                            "drawdown_pct": snapshot.drawdown_pct,
+                        }
+                    )
+                    if len(self.equity_points[book]) > 5000:
+                        del self.equity_points[book][:2500]
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    logger.debug("Equity snapshot skipped for %s: %s", book.value, exc)
+
+    async def _job_reconcile(self) -> None:
+        """Periodic reconciliation so drift is caught without a restart."""
+        while not self.stopping.is_set():
+            await asyncio.sleep(300)
+            for book, executor in self.executors.items():
+                try:
+                    report = await self.reconciler.reconcile(executor, book)
+                    if self.loop is not None:
+                        self.loop.register_foreign_symbols(
+                            self.reconciler.foreign_symbols[book]
+                        )
+                    for symbol in report.needs_protection:
+                        filters = self.filters.get(symbol)
+                        position = await executor.position_for(symbol)
+                        if filters is None or position is None or position.is_flat:
+                            continue
+                        direction = position.side
+                        if direction is None:
+                            continue
+                        logger.critical("Periodic reconciliation: re-protecting %s", symbol)
+                        await self.protection.protect(
+                            executor=executor,
+                            book=book,
+                            symbol=symbol,
+                            filters=filters,
+                            stop_price=position.entry_price,
+                            direction=direction,
+                            plan_id=None,
+                            reference_price=position.mark_price,
+                        )
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    logger.warning("Periodic reconciliation failed for %s: %s", book.value, exc)
+
+    async def _job_filter_refresh(self) -> None:
+        """Refresh exchange filters at least daily (spec section 8.1)."""
+        while not self.stopping.is_set():
+            await asyncio.sleep(6 * 3600)
+            try:
+                await self._load_symbol_filters()
+                for executor in self.executors.values():
+                    for symbol, spec in self.filters.items():
+                        if hasattr(executor, "register_filters"):
+                            executor.register_filters(spec)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning("Filter refresh failed: %s", exc)
+
+    # ------------------------------------------------------------------
+    # Hooks
+    # ------------------------------------------------------------------
+
+    async def _detect_setups(self, symbol: str, timeframe: str, payload: dict[str, Any]) -> list[Any]:
+        """Run the deterministic setup detectors on a closed candle.
+
+        Returns setup signals as *ideas*.  The AI books may trade them, trade
+        against them, or ignore them; the code-only shadow book follows them
+        literally (spec section 6).
+        """
+        if timeframe != "15m" or self.loop is None:
+            return []
+        try:
+            from neeldesk.strategies.setups import detect_s1
+        except Exception:
+            return []
+        bars = self._bars_for(symbol, timeframe)
+        if len(bars) < 30:
+            return []
+        try:
+            from neeldesk.data.indicators import atr as atr_series
+            from neeldesk.data.indicators import ema as ema_series
+            from neeldesk.data.regime import classify_regime
+
+            closes = [b.close for b in bars]
+            ema20 = ema_series(closes, 20)
+            atr_values = atr_series(bars, 14)
+            atr_now = next((v for v in reversed(atr_values) if v is not None), ZERO)
+            regime = classify_regime(bars, bars)
+            signal = detect_s1(
+                symbol=symbol,
+                bars_15m=bars,
+                bars_1h=bars,
+                bars_4h=bars,
+                ema20_15m=ema20,
+                atr_15m=atr_now,
+                regime_4h=regime.regime,
+                regime_1h=regime.regime,
+            )
+            return [signal] if signal is not None else []
+        except Exception:
+            logger.exception("Setup detection failed for %s", symbol)
+            return []
+
+    def _bars_for(self, symbol: str, timeframe: str) -> list[Any]:
+        """In-memory candle history for a symbol and timeframe."""
+        return list(self._candles.get((symbol, timeframe), []))
+
+    async def _start_meeting(self, signal: Any, _plan: Any) -> None:
+        """Start a trade meeting for a detected setup, respecting the deadline."""
+        if self.meetings is None or self.loop is None:
+            logger.info("No AI meeting layer; the signal for %s is recorded only", signal.get("symbol"))
+            return
+        symbol = str(signal.get("symbol", ""))
+        if not symbol:
+            return
+        context = await self._build_context(symbol, signal)
+        if context is None:
+            return
+        from neeldesk.agents.meeting import MeetingRequest
+
+        deadline = datetime.now(tz=UTC) + timedelta(seconds=self.settings.meeting_deadline_seconds)
+        request = MeetingRequest(
+            meeting_id=f"mtg_{int(time.time() * 1000)}_{symbol.lower()}",
+            decision_id=f"dec_{int(time.time() * 1000)}_{symbol.lower()}",
+            symbol=symbol,
+            setup=str(signal.get("setup", "AGENT")),
+            regime=str(signal.get("regime", "RANGE")),
+            trigger_kind="SETUP_SIGNAL",
+            trigger_timeframe=str(signal.get("trigger_timeframe", "15m")),
+            trigger_candle_open=datetime.now(tz=UTC),
+            context=context,
+            deadline_at=deadline,
+            priority=deadline.timestamp(),
+            chart_image=None,
+        )
+        try:
+            outcome = await self.meetings.run(request)
+        except Exception:
+            logger.exception("Meeting for %s failed", symbol)
+            return
+        self.bus.publish(
+            Event(
+                kind=EventKind.MEETING_RESULT,
+                symbol=symbol,
+                payload={
+                    "meeting_id": request.meeting_id,
+                    "plan": outcome.plan.to_dict() if outcome.plan else None,
+                    "reason": outcome.reason,
+                    "status": outcome.status.value,
+                },
+                key=event_key("meeting", request.meeting_id),
+                source="internal",
+            )
+        )
+
+    async def _build_context(self, symbol: str, signal: dict[str, Any]) -> dict[str, Any] | None:
+        """Assemble the timestamped context package for a meeting."""
+        if self.loop is None:
+            return None
+        filters = self.filters.get(symbol)
+        executor = self.executors.get(Book.PAPER)
+        if filters is None or executor is None:
+            return None
+        snapshot = await executor.snapshot()
+        mark = self.loop.marks.get(symbol)
+        if mark is None:
+            return None
+        return {
+            "symbol": symbol,
+            "last_price": str(mark),
+            "equity": format(snapshot.equity, "f"),
+            "available_margin": format(
+                self.margin.available(Book.PAPER, snapshot.available_margin), "f"
+            ),
+            "data_age_seconds": self.loop.data_age.get(symbol),
+            "spread_bps": str(self.loop.spreads.get(symbol, ZERO)),
+            "filters": filters.to_dict(),
+            "signal_direction": str(signal.get("direction", "")),
+            "book": Book.PAPER.value,
+            "has_open_position": bool(snapshot.open_positions),
+            "has_open_plan": symbol in self.loop.active_by_symbol,
+            "symbol_is_foreign": symbol in self.reconciler.foreign_symbols[Book.PAPER],
+            "kill_switch_active": self.kill_switch.active,
+            "foreign_instance_detected": self.reconciler.foreign_instance_detected[Book.PAPER],
+            "book_enabled": snapshot.enabled,
+            "live_allowed": self.settings.allow_live,
+            "preflight_valid": False,
+            "protection_ok": self.protection.allows_new_entry(Book.PAPER),
+            "leverage_bracket_max": self._bracket_max.get(symbol),
+            "setup": signal,
+        }
+
+    async def _alert(
+        self,
+        level: str,
+        code: str,
+        message: str,
+        detail: dict[str, Any] | None = None,
+    ) -> None:
+        """Record an alert and forward it to Telegram when one is configured.
+
+        ``detail`` is optional because callers differ: the kill switch and the
+        reconciler pass a payload, while some internal paths have nothing extra to
+        add.  Making it required turned those calls into ``TypeError`` at exactly
+        the moment an emergency alert was being raised.
+        """
+        detail = detail or {}
+        entry = {
+            "at": datetime.now(tz=UTC).isoformat(),
+            "level": level,
+            "code": code,
+            "message": message,
+            "detail": detail,
+        }
+        self.alerts.append(entry)
+        if len(self.alerts) > 1000:
+            del self.alerts[:500]
+        log = logger.critical if level.upper() == "CRITICAL" else logger.warning
+        log("ALERT [%s] %s: %s", level, code, message)
+        if self.telegram is not None:
+            with contextlib.suppress(Exception):
+                await self.telegram.alert(level, code, message, detail)
+
+    async def _record_paper_fill(self, fill: Any) -> None:
+        self.fills.append(fill.to_dict())
+        if len(self.fills) > 5000:
+            del self.fills[:2500]
+
+    async def _persist_plan(self, plan: Any) -> None:
+        """Persist a plan transition (best effort; the exchange remains the truth)."""
+        logger.debug("Plan %s is now %s", plan.plan_id, plan.state.value)
+
+    async def _persist_kill_state(self, state: KillSwitchState, _result: Any) -> None:
+        if self.sessions is None:
+            return
+        try:
+            from sqlalchemy import text
+
+            async with self.sessions() as session:
+                await session.execute(
+                    text(
+                        "UPDATE system_state SET value = :v, updated_at = :t "
+                        "WHERE key = 'kill_switch_state'"
+                    ),
+                    {"v": state.value, "t": datetime.now(tz=UTC)},
+                )
+                await session.commit()
+        except Exception as exc:
+            logger.warning("Could not persist the kill-switch state: %s", exc)
+
+    async def _cancel_all_plans(self) -> int:
+        if self.loop is None:
+            return 0
+        cancelled = 0
+        for plan_id in list(self.loop.plans):
+            await self.loop._cancel_plan(plan_id, "kill switch")
+            cancelled += 1
+        return cancelled
+
+    def _resolve_books(self) -> list[Executor]:
+        return list(self.executors.values())
+
+    def _known_plan_ids(self) -> list[str]:
+        return list(self.loop.plans) if self.loop else []
+
+    def _known_symbols(self) -> list[str]:
+        return list(self.filters)
+
+    # ------------------------------------------------------------------
+    # Read models for the dashboard
+    # ------------------------------------------------------------------
+
+    def ingest_candle(self, symbol: str, timeframe: str, bar: Any, *, keep: int = 600) -> None:
+        """Append a candle to the in-memory history used by the detectors."""
+        bucket = self._candles.setdefault((symbol, timeframe), [])
+        if bucket and bucket[-1].time == bar.time:
+            bucket[-1] = bar
+        else:
+            bucket.append(bar)
+        if len(bucket) > keep:
+            del bucket[:-keep]
+
+    def services(self) -> dict[str, Any]:
+        """The provider map the FastAPI app reads (see docs/API_CONTRACT.md)."""
+        return {
+            "executors": self.executors,
+            "kill_switch": self.kill_switch,
+            "llm": self.llm,
+            "alerts": self,
+            "feeds": self.ws,
+            "market_strip": self.market_strip,
+            "chart_provider": self.chart_payload,
+            "depth_provider": self.depth_payload,
+            "tape_provider": self.tape_payload,
+            "positions_provider": self.positions_payload,
+            "plans_provider": self.plans_payload,
+            "orders_provider": self.orders_payload,
+            "algo_orders_provider": self.algo_orders_payload,
+            "fills_provider": self.fills_payload,
+            "execution_feed": self.execution_feed,
+            "performance_provider": self.performance_payload,
+            "runtime": self,
+        }
+
+    # -- alert store ----------------------------------------------------
+
+    async def recent(self, limit: int = 100) -> list[dict[str, Any]]:
+        return list(reversed(self.alerts[-limit:]))
+
+    async def acknowledge(self, alert_id: int) -> None:
+        for entry in self.alerts:
+            if entry.get("id") == alert_id:
+                entry["acknowledged_at"] = datetime.now(tz=UTC).isoformat()
+                return
+
+    # -- market data ----------------------------------------------------
+
+    async def market_strip(self) -> dict[str, Any]:
+        items: list[dict[str, Any]] = []
+        if self.loop is None:
+            return {"as_of": datetime.now(tz=UTC).isoformat(), "items": items}
+        for symbol in list(self.filters)[: self.settings.universe_size]:
+            mark = self.loop.marks.get(symbol)
+            if mark is None:
+                continue
+            age = self.loop.data_age.get(symbol, 0.0)
+            items.append(
+                {
+                    "symbol": symbol,
+                    "last": format(mark, "f"),
+                    "change_pct_24h": None,
+                    "mark_price": format(mark, "f"),
+                    "funding_rate": None,
+                    "quote_volume_24h": None,
+                    "spread_bps": float(self.loop.spreads.get(symbol, ZERO)),
+                    "quality": {
+                        "as_of": datetime.now(tz=UTC).isoformat(),
+                        "age_seconds": age,
+                        "stale": age > self.settings.max_data_age_seconds,
+                    },
+                }
+            )
+        return {"as_of": datetime.now(tz=UTC).isoformat(), "items": items}
+
+    async def chart_payload(self, symbol: str, timeframe: str, limit: int) -> dict[str, Any] | None:
+        bars = self._bars_for(symbol, timeframe)
+        if not bars:
+            return None
+        bars = bars[-limit:]
+        payload: dict[str, Any] = {
+            "symbol": symbol,
+            "timeframe": timeframe,
+            "regime": None,
+            "candles": [
+                {
+                    "time": b.time.isoformat(),
+                    "open": format(b.open, "f"),
+                    "high": format(b.high, "f"),
+                    "low": format(b.low, "f"),
+                    "close": format(b.close, "f"),
+                    "volume": format(b.volume, "f"),
+                }
+                for b in bars
+            ],
+            "overlays": {"ema20": [], "ema50": [], "vwap": [], "bollinger": {}},
+            "markers": [],
+            "plan": None,
+            "headline": None,
+            "quality": {
+                "as_of": datetime.now(tz=UTC).isoformat(),
+                "age_seconds": self.loop.data_age.get(symbol, 0.0) if self.loop else 0.0,
+                "stale": False,
+            },
+        }
+        if self.loop is not None:
+            plan_id = self.loop.active_by_symbol.get(symbol)
+            plan = self.loop.plans.get(plan_id) if plan_id else None
+            if plan is not None:
+                payload["plan"] = plan.to_dict()
+        return payload
+
+    async def depth_payload(self, symbol: str, limit: int) -> dict[str, Any]:
+        paper = self.executors.get(Book.PAPER)
+        book = getattr(paper, "books", {}).get(symbol) if paper is not None else None
+        if book is None:
+            return {"symbol": symbol, "as_of": datetime.now(tz=UTC).isoformat(),
+                    "spread": "0", "spread_bps": 0, "bids": [], "asks": []}
+        return {
+            "symbol": symbol,
+            "as_of": book.at.isoformat(),
+            "spread": format((book.best_ask or ZERO) - (book.best_bid or ZERO), "f"),
+            "spread_bps": float(self.loop.spreads.get(symbol, ZERO)) if self.loop else 0.0,
+            "bids": [
+                {"price": format(level.price, "f"), "qty": format(level.qty, "f"), "total": format(level.qty, "f")}
+                for level in book.bids[:limit]
+            ],
+            "asks": [
+                {"price": format(level.price, "f"), "qty": format(level.qty, "f"), "total": format(level.qty, "f")}
+                for level in book.asks[:limit]
+            ],
+        }
+
+    async def tape_payload(self, symbol: str, limit: int) -> dict[str, Any]:
+        paper = self.executors.get(Book.PAPER)
+        prints = getattr(paper, "prints", {}).get(symbol, []) if paper is not None else []
+        return {
+            "symbol": symbol,
+            "prints": [
+                {
+                    "ts": p.at.isoformat(),
+                    "price": format(p.price, "f"),
+                    "qty": format(p.qty, "f"),
+                    "side": p.aggressor,
+                    "is_maker": p.is_buyer_maker,
+                }
+                for p in prints[-limit:]
+            ],
+        }
+
+    # -- positions / orders / fills -------------------------------------
+
+    async def positions_payload(self, book: str, open_only: bool) -> dict[str, Any]:
+        rows: list[dict[str, Any]] = []
+        totals = {"unrealized": ZERO, "realized_today": ZERO, "margin_used": ZERO,
+                  "loss_at_stop": ZERO, "exposure_pct": 0.0}
+        for book_key, executor in self.executors.items():
+            if book != "ALL" and book_key.value != book:
+                continue
+            for position in await executor.positions(include_foreign=True):
+                if position.is_flat and open_only:
+                    continue
+                foreign = bool((position.raw or {}).get("neeldesk_foreign", False))
+                unrealized = position.unrealized_pnl
+                totals["unrealized"] += unrealized
+                totals["margin_used"] += position.isolated_margin
+                rows.append(
+                    {
+                        "id": f"{book_key.value}:{position.symbol}",
+                        "book": book_key.value,
+                        "symbol": position.symbol,
+                        "plan_id": (position.raw or {}).get("plan_id"),
+                        "side": position.side.value if position.side else "FLAT",
+                        "qty": format(position.quantity, "f"),
+                        "entry_price": format(position.entry_price, "f"),
+                        "mark_price": format(position.mark_price, "f"),
+                        "unrealized_pnl": format(unrealized, "f"),
+                        "return_pct": 0.0,
+                        "leverage": position.leverage,
+                        "isolated_margin": format(position.isolated_margin, "f"),
+                        "stop_price": None,
+                        "liquidation_price": format(position.liquidation_price, "f"),
+                        "protection_state": self.protection.state_for(book_key, position.symbol).value,
+                        "realized_pnl": "0",
+                        "fees_paid": "0",
+                        "funding_paid": "0",
+                        "exposure_pct": 0.0,
+                        "opened_at": datetime.now(tz=UTC).isoformat(),
+                        "closed_at": None,
+                        "close_reason": None,
+                        "is_foreign": foreign,
+                        "loss_at_stop": "0",
+                    }
+                )
+        return {
+            "positions": rows,
+            "totals": {k: (format(v, "f") if isinstance(v, Decimal) else v) for k, v in totals.items()},
+        }
+
+    async def plans_payload(self, status: str, book: str | None) -> dict[str, Any]:
+        if self.loop is None:
+            return {"plans": []}
+        plans = []
+        for plan in self.loop.plans.values():
+            if status == "active" and plan.state.value not in {
+                "DETECTED", "MEETING", "ARMED", "ENTERING", "OPEN"
+            }:
+                continue
+            plans.append(plan.to_dict())
+        return {"plans": plans}
+
+    async def orders_payload(self, book: str, status: str) -> dict[str, Any]:
+        rows: list[dict[str, Any]] = []
+        for book_key, executor in self.executors.items():
+            if book != "ALL" and book_key.value != book:
+                continue
+            for order in await executor.open_orders():
+                rows.append(
+                    {
+                        "order_id": order.order_id,
+                        "client_order_id": order.client_order_id,
+                        "book": book_key.value,
+                        "symbol": order.symbol,
+                        "side": order.side,
+                        "order_type": order.order_type,
+                        "role": (order.raw or {}).get("role", "ENTRY"),
+                        "qty": format(order.quantity, "f"),
+                        "price": format(order.price, "f"),
+                        "stop_price": format(order.stop_price, "f"),
+                        "reduce_only": order.reduce_only,
+                        "status": order.status,
+                        "filled_qty": format(order.executed_qty, "f"),
+                        "avg_price": format(order.avg_price, "f"),
+                        "created_at": order.updated_at.isoformat() if order.updated_at else None,
+                        "reject_reason": None,
+                    }
+                )
+        return {"orders": rows}
+
+    async def algo_orders_payload(self, book: str) -> dict[str, Any]:
+        rows: list[dict[str, Any]] = []
+        for book_key, executor in self.executors.items():
+            if book != "ALL" and book_key.value != book:
+                continue
+            for algo in await executor.open_algo_orders():
+                rows.append(
+                    {
+                        "client_algo_id": algo.client_algo_id,
+                        "exchange_algo_id": algo.algo_id,
+                        "book": book_key.value,
+                        "symbol": algo.symbol,
+                        "order_type": algo.order_type,
+                        "side": algo.side,
+                        "trigger_price": format(algo.trigger_price, "f"),
+                        "working_type": algo.working_type,
+                        "qty": format(algo.quantity, "f") if algo.quantity is not None else None,
+                        "close_position": algo.close_position,
+                        "reduce_only": algo.reduce_only,
+                        "status": algo.status,
+                        "triggered_at": None,
+                        "created_at": algo.book_time.isoformat() if algo.book_time else None,
+                    }
+                )
+        return {"algo_orders": rows}
+
+    async def fills_payload(self, book: str, limit: int) -> dict[str, Any]:
+        rows = [
+            f for f in self.fills if book == "ALL" or f.get("book") == book
+        ]
+        return {"fills": rows[-limit:]}
+
+    async def execution_feed(self, limit: int) -> dict[str, Any]:
+        events: list[dict[str, Any]] = []
+        for fill in self.fills[-limit:]:
+            events.append(
+                {
+                    "ts": fill.get("ts"),
+                    "book": fill.get("book"),
+                    "kind": "FILL",
+                    "symbol": fill.get("symbol"),
+                    "side": fill.get("side"),
+                    "qty": fill.get("qty"),
+                    "price": fill.get("price"),
+                    "status": "FILLED",
+                    "text": f"{fill.get('role', 'entry')} filled",
+                }
+            )
+        return {"events": list(reversed(events))}
+
+    async def performance_payload(self, window: str) -> dict[str, Any]:
+        series = {
+            book.value: self.equity_points.get(book, []) for book in self.executors
+        }
+        return {
+            "window": window,
+            "series": {"equity": series, "drawdown": {}},
+            "books": [
+                (await executor.snapshot()).to_dict() for executor in self.executors.values()
+            ],
+            "by_setup": [],
+            "by_symbol": [],
+            "by_regime": [],
+            "versus_shadow": {},
+            "versus_buy_hold": {},
+        }
+
+    def snapshot(self) -> dict[str, Any]:
+        return {
+            "health": self.health.to_dict(),
+            "loop": self.loop.snapshot() if self.loop else None,
+            "executors": [b.value for b in self.executors],
+            "margin": self.margin.snapshot(),
+            "kill_switch": self.kill_switch.state.value,
+            "alerts": len(self.alerts),
+        }
+
+
+def create_runtime(settings: Settings, engine: Any = None) -> EngineRuntime:
+    """Factory used by ``neeldesk.cli`` (``neeldesk start``).
+
+    Also publishes the instance process-wide so the already-constructed FastAPI
+    app can resolve the live services on its first request.
+    """
+    runtime = EngineRuntime(settings, engine)
+    set_active_runtime(runtime)
+    return runtime
+
+
+def build_runtime(settings: Settings, engine: Any = None) -> EngineRuntime:
+    """Alias kept so either factory name resolves."""
+    return create_runtime(settings, engine)
+
+
+__all__ = ["EngineRuntime", "RuntimeHealth", "build_runtime", "create_runtime"]

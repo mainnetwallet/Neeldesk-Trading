@@ -354,23 +354,31 @@ function EquityChart({ data }: { data: PerformanceResponse }) {
       },
       grid: { vertLines: { visible: false }, horzLines: { color: 'rgba(31,38,48,0.5)' } },
       rightPriceScale: { borderColor: '#1f2630' },
+      leftPriceScale: { visible: true, borderColor: '#1f2630' },
       timeScale: { borderColor: '#1f2630', timeVisible: true, secondsVisible: false },
       handleScale: false,
     });
+    // PAPER equity (~20 USDT) and the code-only shadow book (~10,000 USDT) differ by three
+    // orders of magnitude: each series gets its OWN price scale, otherwise the smaller book
+    // collapses into a flat line at the axis.
     aiRef.current = chart.addSeries(AreaSeries, {
       lineColor: '#3b82f6',
       topColor: 'rgba(59,130,246,0.25)',
       bottomColor: 'rgba(59,130,246,0.02)',
       lineWidth: 1,
       priceLineVisible: false,
+      priceScaleId: 'right',
     });
     otherRef.current = chart.addSeries(LineSeries, {
       color: '#8b5cf6',
       lineWidth: 1,
       lineStyle: 2,
       priceLineVisible: false,
-      lastValueVisible: false,
+      lastValueVisible: true,
+      priceScaleId: 'left',
     });
+    chart.priceScale('right').applyOptions({ scaleMargins: { top: 0.12, bottom: 0.12 } });
+    chart.priceScale('left').applyOptions({ scaleMargins: { top: 0.12, bottom: 0.12 } });
     chartRef.current = chart;
     return () => {
       chartRef.current = null;
@@ -398,7 +406,7 @@ function EquityChart({ data }: { data: PerformanceResponse }) {
   return (
     <div className="border border-line" data-testid="equity-chart">
       <h3 className="label m-0 px-2 py-1 border-b border-line">
-        Equity · PAPER (solid) vs shadow/other (dashed)
+        Equity · PAPER (solid, right axis) vs shadow/other (dashed, left axis) — separate scales
       </h3>
       <div ref={setContainer} style={{ height: 190 }} />
     </div>
