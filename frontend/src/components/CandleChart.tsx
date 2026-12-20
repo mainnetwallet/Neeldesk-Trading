@@ -72,6 +72,9 @@ export interface CandleChartProps {
 
 const TIMEFRAMES = ['1m', '5m', '15m', '1h', '4h', '1d'];
 
+/** Pixels per candle on every timeframe — a standard candle size, whatever the history length. */
+const DEFAULT_BAR_SPACING = 8;
+
 export function CandleChart({
   data,
   quality,
@@ -122,7 +125,14 @@ export function CandleChart({
         horzLines: { color: 'rgba(31, 38, 48, 0.55)' },
       },
       rightPriceScale: { borderColor: '#1f2630', scaleMargins: { top: 0.08, bottom: 0.08 } },
-      timeScale: { borderColor: '#1f2630', timeVisible: true, secondsVisible: false, rightOffset: 3 },
+      timeScale: {
+        borderColor: '#1f2630',
+        timeVisible: true,
+        secondsVisible: false,
+        rightOffset: 3,
+        barSpacing: DEFAULT_BAR_SPACING,
+        minBarSpacing: 1.5,
+      },
       crosshair: { mode: CrosshairMode.Normal },
       handleScale: { axisPressedMouseMove: true },
       localization: {
@@ -301,8 +311,11 @@ export function CandleChart({
     }
 
     if (isNewView) {
-      // Fit only when the symbol/timeframe changes — not on every live frame or history page.
-      timeScale.fitContent();
+      // Reset to the standard candle size, latest candle on the right — only when the
+      // symbol/timeframe changes, not on every live frame or history page. (fitContent would
+      // blow a short history up into a few giant candles.)
+      timeScale.applyOptions({ barSpacing: DEFAULT_BAR_SPACING });
+      timeScale.scrollToRealTime();
     } else if (prevRange && prepended > 0) {
       // Older candles went in on the left: shift the window so the view doesn't jump.
       timeScale.setVisibleLogicalRange({ from: prevRange.from + prepended, to: prevRange.to + prepended });

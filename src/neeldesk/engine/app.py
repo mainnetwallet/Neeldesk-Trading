@@ -1594,7 +1594,10 @@ class EngineRuntime:
         # history) is filled over REST on demand and refreshed at most every 20 seconds.
         last = self._backfilled_at.get((symbol, timeframe))
         stale = last is None or (time.monotonic() - last) > (300 if timeframe == "15m" else 20)
-        if not bars or (timeframe != "15m" and stale):
+        # A 15m history of a single live bar (the WS started before the warm-up backfill) must
+        # also be filled over REST, or the chart shows one candle.
+        thin = len(bars) < min(limit, 150)
+        if not bars or thin or (timeframe != "15m" and stale):
             if last is None or stale:
                 await self._backfill_candles(symbol, timeframe, limit=max(300, min(limit, 1000)))
                 bars = self._bars_for(symbol, timeframe)
