@@ -39,6 +39,7 @@ from neeldesk.db import DatabaseInfo, probe_database, session_factory
 from neeldesk.engine.loop import FastLoop
 from neeldesk.events import Event, EventBus, EventKind, event_key
 from neeldesk.exchange.models import SymbolFilters
+from neeldesk.exchange.rest import BinanceError
 from neeldesk.execution.base import Executor
 from neeldesk.execution.kill_switch import KillSwitch, KillSwitchState
 from neeldesk.execution.margin import MarginManager
@@ -1236,7 +1237,12 @@ class EngineRuntime:
         for book_key, executor in self.executors.items():
             if book != "ALL" and book_key.value != book:
                 continue
-            for position in await executor.positions(include_foreign=True):
+            try:
+                book_positions = await executor.positions(include_foreign=True)
+            except BinanceError as exc:
+                logger.warning("Positions: skipping the %s book, exchange unavailable: %s", book_key.value, exc)
+                continue
+            for position in book_positions:
                 if position.is_flat and open_only:
                     continue
                 foreign = bool((position.raw or {}).get("neeldesk_foreign", False))
@@ -1293,7 +1299,12 @@ class EngineRuntime:
         for book_key, executor in self.executors.items():
             if book != "ALL" and book_key.value != book:
                 continue
-            for order in await executor.open_orders():
+            try:
+                book_orders = await executor.open_orders()
+            except BinanceError as exc:
+                logger.warning("Orders: skipping the %s book, exchange unavailable: %s", book_key.value, exc)
+                continue
+            for order in book_orders:
                 rows.append(
                     {
                         "order_id": order.order_id,
@@ -1392,7 +1403,13 @@ class EngineRuntime:
 
         books: list[dict[str, Any]] = []
         for book, executor in self.executors.items():
-            snap = await executor.snapshot()
+            try:
+                snap = await executor.snapshot()
+            except BinanceError as exc:
+                # A LIVE book with bad credentials / no route to the exchange must not
+                # take the whole performance page down; PAPER still renders.
+                logger.warning("Performance: skipping the %s book, exchange unavailable: %s", book.value, exc)
+                continue
             books.append(
                 {
                     "book": book.value,

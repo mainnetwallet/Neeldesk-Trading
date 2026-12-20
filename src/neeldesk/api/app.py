@@ -36,6 +36,7 @@ from pydantic import BaseModel, Field
 
 from neeldesk.api.auth import SESSION_COOKIE, AuthManager, build_auth_manager
 from neeldesk.config import Book, NeeldeskEnv, Settings
+from neeldesk.exchange.rest import BinanceAPIError, BinanceError
 from neeldesk.logging_setup import get_log_bus
 from neeldesk.money import as_str, to_decimal
 from neeldesk.version import CODE_VERSION
@@ -1097,6 +1098,28 @@ def create_app(
         else:
             payload = {"error": "http_error", "message": str(detail)}
         return JSONResponse(status_code=exc.status_code, content=serialize(payload))
+
+    # Binance error codes that mean "the configured API key/secret is wrong",
+    # not "something broke": -2014 bad key format, -2015 rejected key/IP/permissions,
+    # -1022 bad signature.
+    credential_codes = {-2014, -2015, -1022}
+
+    @app.exception_handler(BinanceError)
+    async def exchange_error(request: Request, exc: BinanceError) -> JSONResponse:  # noqa: ARG001
+        """An exchange failure is a 502 with a readable message, not a 500 traceback."""
+        logger.warning("Exchange request failed (%s): %s", request.url.path, exc)
+        message = "The exchange request failed."
+        if isinstance(exc, BinanceAPIError) and exc.code in credential_codes:
+            message = (
+                f"Binance rejected the API credentials (code {exc.code}: {exc.msg}). "
+                "Check BINANCE_API_KEY / BINANCE_API_SECRET in .env and restart."
+            )
+        elif isinstance(exc, BinanceAPIError):
+            message = f"Binance returned an error (code {exc.code}: {exc.msg})."
+        return JSONResponse(
+            status_code=502,
+            content={"error": "exchange_error", "message": message},
+        )
 
     @app.exception_handler(Exception)
     async def unhandled_error(request: Request, exc: Exception) -> JSONResponse:  # noqa: ARG001

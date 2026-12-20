@@ -282,3 +282,58 @@ def test_runtime_providers_are_merged_with_cli_plumbing_services(settings: Setti
         assert "executors is not available" not in toggled.text
     finally:
         set_active_runtime(None)
+
+
+# --------------------------------------------------------------------------
+# Exchange failures must surface as a readable 502, never a 500 traceback
+# --------------------------------------------------------------------------
+
+
+def _client_with_failing_provider(settings: Settings, exc: Exception) -> TestClient:
+    from neeldesk.exchange.rest import BinanceAPIError  # noqa: F401  (documents the type under test)
+
+    auth = AuthManager(
+        username="admin",
+        password_hash=hash_password(PASSWORD, iterations=10_000),
+        secret="s" * 64,
+    )
+
+    async def failing(window: str):  # noqa: ARG001
+        raise exc
+
+    app = create_app(
+        settings,
+        services={"executors": {}, "performance_provider": failing},
+        auth=auth,
+        control_token="control-token",
+    )
+    # Return the real HTTP response for a 500 instead of re-raising it in the test.
+    client = TestClient(app, raise_server_exceptions=False)
+    response = client.post("/api/auth/login", json={"username": "admin", "password": PASSWORD})
+    assert response.status_code == 200, response.text
+    return client
+
+
+def test_binance_credential_error_is_a_502_with_a_hint(settings: Settings) -> None:
+    from neeldesk.exchange.rest import BinanceAPIError
+
+    exc = BinanceAPIError(-2014, "API-key format invalid.", status_code=401, method="GET", path="/fapi/v2/account")
+    response = _client_with_failing_provider(settings, exc).get("/api/performance")
+    assert response.status_code == 502
+    body = response.json()
+    assert body["error"] == "exchange_error"
+    assert "BINANCE_API_KEY" in body["message"]
+
+
+def test_binance_network_error_is_a_502(settings: Settings) -> None:
+    from neeldesk.exchange.rest import BinanceNetworkError
+
+    response = _client_with_failing_provider(settings, BinanceNetworkError("timeout")).get("/api/performance")
+    assert response.status_code == 502
+    assert response.json()["error"] == "exchange_error"
+
+
+def test_non_exchange_errors_stay_500(settings: Settings) -> None:
+    response = _client_with_failing_provider(settings, RuntimeError("boom")).get("/api/performance")
+    assert response.status_code == 500
+    assert response.json()["error"] == "internal_error"
