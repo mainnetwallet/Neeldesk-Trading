@@ -34,6 +34,7 @@ from decimal import Decimal
 from typing import Any
 
 from neeldesk.agents.activity import AgentActivityTracker
+from neeldesk.execution.risk_governor import RiskGovernor, RiskLimits
 from neeldesk.config import Book, Direction, NeeldeskEnv, Settings
 from neeldesk.db import DatabaseInfo, probe_database, session_factory
 from neeldesk.engine.loop import FastLoop
@@ -121,6 +122,7 @@ class EngineRuntime:
         self.filters: dict[str, SymbolFilters] = {}
         #: Live "which agent is doing what" feed behind the dashboard's Agents page.
         self.agent_activity = AgentActivityTracker()
+        self.risk = RiskGovernor(RiskLimits.from_settings(self.settings))
         self.executors: dict[Book, Executor] = {}
         self.rest: Any | None = None
         self.ws: Any | None = None
@@ -344,6 +346,7 @@ class EngineRuntime:
             kill_switch=self.kill_switch,
             persist_plan=self._persist_plan,
             alert=self._alert,
+            risk=self.risk,
         )
         self.loop.setup_detector = self._detect_setups
         self.loop.market_hook = self._on_market_event
@@ -691,6 +694,10 @@ class EngineRuntime:
         symbol = str(signal.get("symbol", ""))
         if not symbol:
             return
+        blocked = await self.loop.entries_blocked()
+        if blocked is not None:
+            logger.info("Meeting for %s skipped, no book may open a position: %s", symbol, blocked.reason)
+            return
         context = await self._build_context(symbol, signal)
         if context is None:
             return
@@ -842,6 +849,16 @@ class EngineRuntime:
                 await self.telegram.alert(level, code, message, detail)
 
     async def _record_paper_fill(self, fill: Any) -> None:
+        paper = self.executors.get(Book.PAPER)
+        if paper is not None:
+            # Score each finished PAPER trade for the loss-streak pause (fees included).
+            self.risk.record_fill(
+                Book.PAPER,
+                fill.symbol,
+                realized_pnl=fill.realized_pnl,
+                fee=fill.fee,
+                position_flat=fill.symbol not in getattr(paper, "open_positions", {}),
+            )
         self.fills.append(fill.to_dict())
         if len(self.fills) > 5000:
             del self.fills[:2500]
@@ -939,6 +956,10 @@ class EngineRuntime:
             return 0
         if self.kill_switch.active:
             logger.info("Scanner pass skipped: the kill switch is active")
+            return 0
+        blocked = await self.loop.entries_blocked()
+        if blocked is not None:
+            logger.info("Scanner pass skipped: %s", blocked.reason)
             return 0
         self._meeting_tasks = {t for t in self._meeting_tasks if not t.done()}
         room = self.settings.agent_scan_max_concurrent - len(self._meeting_tasks)

@@ -45,6 +45,7 @@ from neeldesk.exchange.models import (
 from neeldesk.execution.base import Executor
 from neeldesk.execution.margin import InsufficientMarginError, MarginManager
 from neeldesk.execution.protection import ProtectionController, ProtectionOutcome
+from neeldesk.execution.risk_governor import RiskGovernor, RiskVerdict
 from neeldesk.execution.state_machine import PlanState, PlanStateMachine, ProtectionState
 from neeldesk.execution.validator import OrderValidator, ValidationResult
 from neeldesk.money import ZERO, to_decimal
@@ -236,8 +237,11 @@ class FastLoop:
         meeting_hook: MeetingHook | None = None,
         persist_plan: PersistHook | None = None,
         alert: Callable[[str, str, str, dict[str, Any]], Awaitable[None]] | None = None,
+        risk: RiskGovernor | None = None,
     ) -> None:
         self.bus = bus
+        #: Account-level gate for new entries (daily loss, drawdown, streak, exposure).
+        self.risk = risk
         self.settings = settings
         self.validator = validator
         self.margin = margin
@@ -688,6 +692,12 @@ class FastLoop:
             return _rejected("BOOK_DISABLED", f"the {book.value} book is off")
 
         # Re-validate against live conditions, including the entry zone.
+        verdict = await self.risk_verdict(
+            book, book_snapshot, plan_risk=_plan_risk(plan, book_snapshot.equity, mark)
+        )
+        if not verdict.allowed:
+            return _rejected(verdict.code, verdict.reason)
+
         validation = self.validator.validate_plan(
             _as_trade_plan(plan),
             filters=filters,
@@ -748,6 +758,41 @@ class FastLoop:
         else:
             await self.margin.release(book, reservation.reservation_id, reason="rejected")
         return result
+
+    async def risk_verdict(
+        self, book: Book, snapshot: Any, *, plan_risk: Decimal = ZERO
+    ) -> RiskVerdict:
+        """The account-level answer to "may this book open one more position?"."""
+        if self.risk is None:
+            return RiskVerdict(allowed=True)
+        self.risk.observe(
+            book,
+            equity=snapshot.equity,
+            open_positions=int(getattr(snapshot, "open_positions", 0) or 0),
+            open_risk=to_decimal(getattr(snapshot, "loss_at_stop", ZERO)),
+        )
+        verdict = self.risk.check_entry(book, plan_risk=plan_risk)
+        if not verdict.allowed:
+            logger.info("Risk governor blocks %s: %s", book.value, verdict.reason)
+        return verdict
+
+    async def entries_blocked(self) -> RiskVerdict | None:
+        """The verdict when EVERY enabled book is blocked (so a meeting would be wasted)."""
+        if self.risk is None:
+            return None
+        first: RiskVerdict | None = None
+        for book, executor in self.executors.items():
+            try:
+                snapshot = await executor.snapshot()
+            except Exception:  # an unreadable book never blocks the others
+                return None
+            if not snapshot.enabled:
+                continue
+            verdict = await self.risk_verdict(book, snapshot)
+            if verdict.allowed:
+                return None
+            first = first or verdict
+        return first
 
     async def _protect_after_fill(
         self,
@@ -901,6 +946,7 @@ class FastLoop:
                     f"{b.value}:{s}": st.value for (b, s), st in self.protection.states.items()
                 }
             },
+            "risk": self.risk.snapshot() if self.risk is not None else None,
             "running": self._running,
         }
 
@@ -944,6 +990,14 @@ def _as_trade_plan(plan: ArmedPlan):
 async def _has_position(executor: Executor, symbol: str) -> bool:
     position = await executor.position_for(symbol)
     return position is not None and not position.is_flat
+
+
+def _plan_risk(plan: ArmedPlan, equity: Decimal, mark: Decimal) -> Decimal:
+    """Loss-at-stop of a plan before the validator rounds its size (a slight overestimate)."""
+    if mark <= ZERO or equity <= ZERO:
+        return ZERO
+    notional = equity * plan.margin_pct / Decimal("100") * Decimal(max(1, plan.leverage))
+    return notional * abs(mark - plan.stop_loss) / mark
 
 
 def _rejected(code: str, message: str, validation: ValidationResult | None = None) -> Any:

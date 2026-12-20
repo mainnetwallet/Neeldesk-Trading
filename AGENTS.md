@@ -168,3 +168,21 @@ The quorum (3 of 4 including the Head Trader), fail-closed on a missing analyst,
 
 Every meeting records `llm_calls` and `skipped` (the steps that could not change the outcome) next to its transcript.
 
+---
+
+## 7. Account Risk Governor (`src/neeldesk/execution/risk_governor.py`)
+
+The `OrderValidator` judges one plan. The governor judges the **account** and sits above it, in code, so no agent can talk its way past it. It only ever **blocks new entries**: it never closes or reduces a position and never moves a stop. Every check is per book (a bad PAPER day does not stop LIVE), and `0` turns a check off.
+
+| Check | Variable (default) | Effect |
+|---|---|---|
+| Daily loss | `RISK_MAX_DAILY_LOSS_PCT` (`10`) | Equity down this % from the UTC day's first reading (unrealised included): no new entries until the next UTC day |
+| Drawdown halt | `RISK_MAX_DRAWDOWN_PCT` (`25`), `RISK_DRAWDOWN_HALT_HOURS` (`24`) | Equity this far below the peak: halted for the set hours, then the peak is re-based so the desk is never locked out forever |
+| Loss streak | `RISK_MAX_CONSECUTIVE_LOSSES` (`4`), `RISK_LOSS_COOLDOWN_MINUTES` (`60`) | That many losing trades in a row (entry and exit fees included) pause new entries |
+| Open positions | `RISK_MAX_OPEN_POSITIONS` (`3`) | Most positions one book may hold |
+| Open risk | `RISK_MAX_OPEN_RISK_PCT` (`6`) | Loss-at-stop of open positions plus the new plan, as % of equity |
+
+Where it acts: `FastLoop._enter_book` checks it right before the plan validator (a block rejects the entry with the governor's code, e.g. `DAILY_LOSS_LIMIT`, and the plan stays unfilled), and the meeting trigger and scanner pass skip starting meetings while **every** enabled book is blocked, so no model calls are spent on trades that cannot be placed. The state is in `FastLoop.snapshot()["risk"]`.
+
+Known limits: state is in memory, so a restart starts a fresh day and an empty loss streak. The loss streak is fed by PAPER fills only; the LIVE book is covered by the equity-based checks (daily loss, drawdown, positions, open risk).
+

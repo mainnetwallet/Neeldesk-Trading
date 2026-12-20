@@ -298,6 +298,20 @@ class Settings(BaseSettings):
     agent_scan_cooldown_minutes: int = Field(default=30, alias="AGENT_SCAN_COOLDOWN_MINUTES")
     agent_scan_max_concurrent: int = Field(default=2, alias="AGENT_SCAN_MAX_CONCURRENT")
 
+    # -- 10c. Account risk governor (blocks NEW entries only; 0 turns a check off) ----
+    #: Down this % from the UTC day's first equity reading: no new entries until tomorrow.
+    risk_max_daily_loss_pct: Decimal = Field(default=Decimal("10"), alias="RISK_MAX_DAILY_LOSS_PCT", ge=0, le=100)
+    #: This % below the equity peak: no new entries for RISK_DRAWDOWN_HALT_HOURS.
+    risk_max_drawdown_pct: Decimal = Field(default=Decimal("25"), alias="RISK_MAX_DRAWDOWN_PCT", ge=0, le=100)
+    risk_drawdown_halt_hours: int = Field(default=24, alias="RISK_DRAWDOWN_HALT_HOURS", ge=1, le=720)
+    #: This many losing trades in a row pause new entries for RISK_LOSS_COOLDOWN_MINUTES.
+    risk_max_consecutive_losses: int = Field(default=4, alias="RISK_MAX_CONSECUTIVE_LOSSES", ge=0, le=50)
+    risk_loss_cooldown_minutes: int = Field(default=60, alias="RISK_LOSS_COOLDOWN_MINUTES", ge=1, le=10080)
+    #: Most positions one book may hold at the same time.
+    risk_max_open_positions: int = Field(default=3, alias="RISK_MAX_OPEN_POSITIONS", ge=0, le=50)
+    #: Most loss-at-stop (open positions plus the new plan) as % of equity.
+    risk_max_open_risk_pct: Decimal = Field(default=Decimal("6"), alias="RISK_MAX_OPEN_RISK_PCT", ge=0, le=100)
+
     # -- 11. Backups -------------------------------------------------------
     backup_dir: Path = Field(default=Path("./backups"), alias="BACKUP_DIR")
     backup_encryption_passphrase: str = Field(default="", alias="BACKUP_ENCRYPTION_PASSPHRASE")
@@ -479,6 +493,13 @@ class Settings(BaseSettings):
             "universe_min_listing_days": self.universe_min_listing_days,
             "host_guard_strict": self.host_guard_strict,
             "stop_retry_attempts": self.stop_retry_attempts,
+            "risk_max_daily_loss_pct": str(self.risk_max_daily_loss_pct),
+            "risk_max_drawdown_pct": str(self.risk_max_drawdown_pct),
+            "risk_drawdown_halt_hours": self.risk_drawdown_halt_hours,
+            "risk_max_consecutive_losses": self.risk_max_consecutive_losses,
+            "risk_loss_cooldown_minutes": self.risk_loss_cooldown_minutes,
+            "risk_max_open_positions": self.risk_max_open_positions,
+            "risk_max_open_risk_pct": str(self.risk_max_open_risk_pct),
             "api_key_fingerprint": self.api_key_fingerprint(),
         }
 

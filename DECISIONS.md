@@ -203,3 +203,11 @@ category of mistake worth avoiding again.
 - **Decision**: every ask has its own timeout (`MEETING_ASK_TIMEOUT_SECONDS`, default 180). On expiry the ask is declined with the reason, the asker keeps its own report and the meeting continues. The meeting deadline is checked first, so it still ends the meeting exactly as before. The tracker gained a `waiting` status with `waiting_on`, set when an ask starts and always cleared in a `finally`.
 - **What did not change**: no gate, quorum, veto or prompt. The system prompts and teamwork rules are untouched, so the prompt fingerprint and any stored preflight result stay valid.
 
+### D-33: an account-level risk governor above the per-plan validator
+- **Defect**: every check in `OrderValidator` is about one plan. Nothing looked at the account: drawdown was measured and charted but never acted on, so after a bad run the desk could keep opening positions (up to the margin available) until the balance was gone, and there was no cap on how many positions or how much combined stop-loss risk could be open.
+- **Decision**: `RiskGovernor` (daily loss limit, drawdown halt that lifts itself and re-bases the peak, loss-streak pause with fees counted, max open positions, max combined open risk). It is checked in `FastLoop._enter_book` before the validator, and meetings are not started while every enabled book is blocked. All limits are settings (`RISK_*`), `0` disables a check, and they are per book.
+- **What it cannot do, on purpose**: it never closes, reduces or modifies anything that is already open. A governor that force-closed positions could itself cause the losses it exists to prevent; open positions stay with the Position Manager, protection and the kill switch.
+- **Defaults** are deliberately loose enough not to bite a normal day (10% daily, 25% drawdown, 4 losses in a row, 3 positions, 6% open risk) and can be tightened per deployment.
+- **Changes the preflight hash**: the limits are safety-relevant settings, so they are part of `config_hash()`. A stored preflight is invalidated and must be re-run before LIVE can take entries again.
+- **Known gaps**: state is in memory (a restart resets the day and the streak), and the loss streak has no LIVE feed yet.
+
