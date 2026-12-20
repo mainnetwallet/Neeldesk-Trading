@@ -1092,6 +1092,51 @@ def install_frontend(args: argparse.Namespace, console: Console, root: Path) -> 
     console.ok("Dashboard built into frontend/dist.")
 
 
+def frontend_needs_build(root: Path) -> bool:
+    """True when ``frontend/dist`` is missing or older than the dashboard sources."""
+    frontend = root / "frontend"
+    if not (frontend / "package.json").is_file():
+        return False
+    built = frontend / "dist" / "index.html"
+    if not built.is_file():
+        return True
+    built_at = built.stat().st_mtime
+    watched: list[Path] = [
+        frontend / "package.json",
+        frontend / "package-lock.json",
+        frontend / "index.html",
+        frontend / "vite.config.ts",
+        frontend / "tailwind.config.js",
+    ]
+    src = frontend / "src"
+    if src.is_dir():
+        watched.extend(p for p in src.rglob("*") if p.is_file())
+    return any(p.is_file() and p.stat().st_mtime > built_at for p in watched)
+
+
+def ensure_frontend_built(args: argparse.Namespace, console: Console, root: Path) -> None:
+    """Build the dashboard before ``start`` when it is missing or stale.
+
+    Never fatal: the API serves the REST/WebSocket contract without the dashboard, so a
+    failed build only warns.
+    """
+    if getattr(args, "skip_frontend", False) or not frontend_needs_build(root):
+        return
+    frontend = root / "frontend"
+    if not command_exists("npm"):
+        console.warn("Dashboard is missing or stale but npm is not on PATH; skipping the build.")
+        return
+    console.step("Building the dashboard (missing or out of date)")
+    try:
+        if not (frontend / "node_modules").is_dir():
+            installer = ["npm", "ci"] if (frontend / "package-lock.json").is_file() else ["npm", "install"]
+            run_command(Command(installer, "install frontend dependencies", cwd=frontend), console, timeout=1800)
+        run_command(Command(["npm", "run", "build"], "build the dashboard", cwd=frontend), console, timeout=1800)
+        console.ok("Dashboard built into frontend/dist.")
+    except CliError as exc:
+        console.warn(f"Dashboard build failed ({exc}); starting without refreshing it.")
+
+
 def ensure_env_file(args: argparse.Namespace, console: Console, root: Path) -> Path:
     """Create ``.env`` from ``.env.example`` when missing, then restrict it."""
     env_path = root / ".env"
@@ -1549,6 +1594,7 @@ def cmd_start(args: argparse.Namespace, console: Console) -> int:
     """Foreground run: database, lock, engine and API under one event loop."""
     root = repo_root()
     console.heading("NEELDESK start")
+    ensure_frontend_built(args, console, root)
     if is_windows():  # pragma: no cover - Windows only
         # psycopg/aiosqlite behave predictably on the selector loop, and uvicorn
         # is told to use plain asyncio, so uvloop is never required.
@@ -3077,6 +3123,11 @@ def build_parser() -> argparse.ArgumentParser:
     start.add_argument("--log-level", default=None, help="override LOG_LEVEL for this run")
     start.add_argument(
         "--db-timeout", type=float, default=30.0, help="seconds to wait for the database"
+    )
+    start.add_argument(
+        "--skip-frontend",
+        action="store_true",
+        help="do not build the dashboard even when it is missing or out of date",
     )
     start.set_defaults(func=cmd_start)
 

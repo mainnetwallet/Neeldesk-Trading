@@ -223,3 +223,25 @@ def test_pg_client_version_mismatch_gets_an_actionable_hint() -> None:
     hint = backup._client_version_hint('ERROR:  unrecognized configuration parameter "transaction_timeout"')
     assert "postgresql-client-15" in hint and "newer than the database server" in hint
     assert backup._client_version_hint("some other failure") == ""
+
+
+def test_frontend_needs_build_when_dist_missing_or_stale(tmp_path) -> None:
+    from neeldesk.cli import frontend_needs_build
+
+    frontend = tmp_path / "frontend"
+    (frontend / "src").mkdir(parents=True)
+    assert frontend_needs_build(tmp_path) is False  # no package.json -> nothing to build
+    (frontend / "package.json").write_text("{}")
+    source = frontend / "src" / "App.tsx"
+    source.write_text("x")
+    assert frontend_needs_build(tmp_path) is True  # dist missing
+
+    (frontend / "dist").mkdir()
+    built = frontend / "dist" / "index.html"
+    built.write_text("<html>")
+    os.utime(source, (1, 1))
+    os.utime(frontend / "package.json", (1, 1))
+    assert frontend_needs_build(tmp_path) is False  # fresh
+
+    os.utime(source, (built.stat().st_mtime + 100,) * 2)
+    assert frontend_needs_build(tmp_path) is True  # source newer than dist
