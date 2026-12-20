@@ -13,7 +13,7 @@ Category     Streams                                            Endpoint
 ``public``   ``bookTicker``, ``depth@100ms``, ``depth20@100ms``  ``{ws}/public/ws`` · ``/stream?streams=``
 ``market``   ``aggTrade``, ``markPrice@1s``, ``kline_<tf>``,     ``{ws}/market/ws`` · ``/stream?streams=``
              ``ticker``, ``forceOrder``
-``private``  user data (``listenKey``)                           ``{ws}/private/ws/<listenKey>``
+``private``  user data (``listenKey``)                           ``{ws}/private/ws?listenKey=<key>&events=A/B``
 ===========  =================================================  ==========================
 
 Every subscription is validated twice before a socket opens:
@@ -41,7 +41,8 @@ VERIFIED STREAM/EVENT CONTRACTS (verified 2026-12-20)
 * Routed paths ``/public``, ``/market``, ``/private``; ``ws`` mode
   (``/ws/<streamName>``) and ``stream`` mode (``/stream?streams=a/b``) are both
   supported; combined mode wraps payloads as ``{"stream":..., "data":{...}}``.
-* ``/private`` user data is ``/private/ws/<listenKey>``.
+* ``/private`` user data is ``/private/ws?listenKey=<listenKey>&events=<E1>/<E2>``
+  (listenKey is a *query parameter*; events are ``/``-separated).
 * ``listenKey`` is valid 60 minutes; ``PUT`` extends it by 60; a dead key answers
   ``-1125``; ``DELETE`` closes the stream.
 * Event names: ``bookTicker``, ``depthUpdate``, ``aggTrade``, ``markPriceUpdate``,
@@ -289,7 +290,8 @@ def build_event_key(kind: EventKind, payload: Mapping[str, Any], symbol: str | N
         return event_key("ORDER_TRADE_UPDATE", order.get("s", symbol), order.get("t"), payload.get("T"), payload.get("E"))
     if kind is EventKind.ALGO_UPDATE:
         algo = payload.get("o") if isinstance(payload.get("o"), dict) else payload
-        return event_key("ALGO_UPDATE", algo.get("s", symbol), algo.get("aid"), algo.get("caId"), payload.get("E"))
+        client_algo = algo.get("caid", algo.get("caId"))
+        return event_key("ALGO_UPDATE", algo.get("s", symbol), algo.get("aid"), client_algo, payload.get("E"))
     if kind is EventKind.ACCOUNT_UPDATE:
         return event_key("ACCOUNT_UPDATE", payload.get("T"), payload.get("E"))
     if kind is EventKind.MARGIN_CALL:
@@ -651,7 +653,13 @@ class RoutedWebSocketManager:
         if normalised == "private":
             if not self._listen_key:
                 raise WebSocketFeedError("no listenKey available for the private connection")
-            url = f"{self._base_url}/private/ws/{self._listen_key}"
+            # Official routed format (Important WebSocket Change Notice):
+            # ``/private/ws?listenKey=<key>&events=<E1>/<E2>`` - the listenKey is a
+            # query parameter, not a path segment.
+            url = f"{self._base_url}/private/ws?listenKey={self._listen_key}"
+            events = "/".join(self._streams["private"])
+            if events:
+                url += f"&events={events}"
         else:
             active = self._streams[normalised]
             if not active:
@@ -895,7 +903,7 @@ class RoutedWebSocketManager:
         order = payload.get("o")
         candidate: str | None = None
         if isinstance(order, dict):
-            for field_name in ("c", "caId", "clientAlgoId", "C"):
+            for field_name in ("c", "caid", "caId", "clientAlgoId", "C"):
                 value = order.get(field_name)
                 if isinstance(value, str) and value:
                     candidate = value

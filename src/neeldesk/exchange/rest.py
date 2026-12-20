@@ -1335,8 +1335,12 @@ class BinanceFuturesRest:
         if len(requests) > 5:
             raise ValueError(f"Binance accepts at most 5 orders per batch, got {len(requests)}")
         batch = [req.to_params() for req in requests]
+        # Compact JSON: no spaces, so the signed query never depends on how a space is encoded.
         data = await self._request(
-            "POST", "/fapi/v1/batchOrders", {"batchOrders": json.dumps(batch)}, signed=True
+            "POST",
+            "/fapi/v1/batchOrders",
+            {"batchOrders": json.dumps(batch, separators=(",", ":"))},
+            signed=True,
         )
         if isinstance(data, list):
             return [item if isinstance(item, dict) else {"raw": item} for item in data]

@@ -37,7 +37,7 @@ Every design choice, external API verification, mathematical definition, cross-p
     - WS allowlist: `{"fstream.binance.com"}`
   - `demo`:
     - REST allowlist: `{"demo-fapi.binance.com", "testnet.binancefuture.com"}`
-    - WS allowlist: `{"fstream.binancefuture.com", "dstream.binancefuture.com"}`
+    - WS allowlist: `{"demo-fstream.binance.com", "stream.binancefuture.com", "fstream.binancefuture.com", "dstream.binancefuture.com"}` (the first is the demo WS host named by the official USDⓈ-M general-info page, the second is the testnet stream host named by the official Market Streams page; the default stays `fstream.binancefuture.com`)
   - `testnet`:
     - REST allowlist: `{"testnet.binancefuture.com", "demo-fapi.binance.com"}`
     - WS allowlist: `{"fstream.binancefuture.com"}`
@@ -49,7 +49,7 @@ Every design choice, external API verification, mathematical definition, cross-p
 - **Context**: Section 11 specifies using the Algo Order API for conditional stops, take-profits, and trailing stops, and requires verifying endpoints and choosing trigger price type (`MARK_PRICE` vs `CONTRACT_PRICE`).
 - **Verification & Decision**:
   - Verified Binance USDⓈ-M Conditional Algo Order endpoints:
-    - `POST /fapi/v1/algoOrder` (`algoType=CONDITIONAL`, `type` in `{"STOP_MARKET", "STOP", "TAKE_PROFIT_MARKET", "TAKE_PROFIT", "TRAILING_STOP_MARKET"}`, `clientAlgoId`, `symbol`, `side`, `positionSide="BOTH"`, `triggerPrice` / `stopPrice`, `workingType`, `reduceOnly="true"` / `closePosition="true"`).
+    - `POST /fapi/v1/algoOrder` (`algoType=CONDITIONAL`, `type` in `{"STOP_MARKET", "STOP", "TAKE_PROFIT_MARKET", "TAKE_PROFIT", "TRAILING_STOP_MARKET"}`, `clientAlgoId`, `symbol`, `side`, `positionSide="BOTH"`, `triggerPrice`, `workingType`, `reduceOnly="true"` / `closePosition="true"`; `TRAILING_STOP_MARKET` uses `activatePrice` + `callbackRate` (0.1-20), not `activationPrice`).
     - `GET /fapi/v1/algoOrder` (query single by `algoId` or `clientAlgoId`).
     - `DELETE /fapi/v1/algoOrder` (cancel single by `algoId` or `clientAlgoId`).
     - `GET /fapi/v1/openAlgoOrders` (list open conditional algo orders).
@@ -65,7 +65,7 @@ Every design choice, external API verification, mathematical definition, cross-p
 - **Decision**: `RoutedWebSocketManager` maintains three strictly isolated connection pools:
   1. `PUBLIC`: `bookTicker`, `depth@100ms` / `depth20@100ms` (connects to `/public/ws` or `/public/stream?streams=...`).
   2. `MARKET`: `aggTrade`, `markPrice@1s`, `kline_<interval>`, `ticker`, `forceOrder` (connects to `/market/ws` or `/market/stream?streams=...`).
-  3. `PRIVATE`: User Data Stream authenticated with `listenKey` (`ACCOUNT_UPDATE`, `ORDER_TRADE_UPDATE`, `ALGO_UPDATE`, `MARGIN_CALL`, `ACCOUNT_CONFIG_UPDATE`) (connects to `/private/ws/<listenKey>`).
+  3. `PRIVATE`: User Data Stream authenticated with `listenKey` (`ACCOUNT_UPDATE`, `ORDER_TRADE_UPDATE`, `ALGO_UPDATE`, `MARGIN_CALL`, `ACCOUNT_CONFIG_UPDATE`) (connects to `/private/ws?listenKey=<listenKey>&events=<E1>/<E2>` - the listenKey is a query parameter, per the official Important WebSocket Change Notice).
   - Attempting to subscribe a stream to the wrong category raises `WebSocketCategoryMismatchError`.
 
 ---

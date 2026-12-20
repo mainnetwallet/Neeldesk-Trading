@@ -40,8 +40,17 @@ MAINNET_WS_HOSTS: Final[frozenset[str]] = frozenset({"fstream.binance.com"})
 TESTNET_REST_HOSTS: Final[frozenset[str]] = frozenset(
     {"testnet.binancefuture.com", "demo-fapi.binance.com"}
 )
+#: ``demo-fstream.binance.com`` is the WebSocket host the official USDⓈ-M general-info page
+#: pairs with ``demo-fapi.binance.com``; ``stream.binancefuture.com`` is the testnet stream host
+#: the official Market Streams page lists. The older ``fstream/dstream.binancefuture.com``
+#: hosts stay allowed because they are the project's existing default.
 TESTNET_WS_HOSTS: Final[frozenset[str]] = frozenset(
-    {"fstream.binancefuture.com", "dstream.binancefuture.com"}
+    {
+        "demo-fstream.binance.com",
+        "stream.binancefuture.com",
+        "fstream.binancefuture.com",
+        "dstream.binancefuture.com",
+    }
 )
 
 #: Extra hosts used only by the offline test-suite (a local stub server).

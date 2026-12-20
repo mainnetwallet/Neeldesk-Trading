@@ -405,7 +405,6 @@ class AlgoOrderRequest:
     working_type: WorkingType = "MARK_PRICE"
     callback_rate: Decimal | None = None
     activation_price: Decimal | None = None
-    price_rate: Decimal | None = None
     algo_type: str = "CONDITIONAL"
 
     def to_params(self) -> dict[str, str]:
@@ -422,7 +421,9 @@ class AlgoOrderRequest:
             if self.callback_rate is not None:
                 params["callbackRate"] = format(self.callback_rate, "f")
             if self.activation_price is not None:
-                params["activationPrice"] = format(self.activation_price, "f")
+                # ``POST /fapi/v1/algoOrder`` names this ``activatePrice``; the classic
+                # ``/fapi/v1/order`` endpoint's ``activationPrice`` is NOT accepted here.
+                params["activatePrice"] = format(self.activation_price, "f")
             params["reduceOnly"] = "true"
             if self.quantity is not None:
                 params["quantity"] = format(self.quantity, "f")
@@ -434,8 +435,6 @@ class AlgoOrderRequest:
                 params["quantity"] = format(self.quantity, "f")
             if self.reduce_only and not self.close_position:
                 params["reduceOnly"] = "true"
-            if self.price_rate is not None:
-                params["priceRate"] = format(self.price_rate, "f")
         return params
 
     def to_dict(self) -> dict[str, Any]:
