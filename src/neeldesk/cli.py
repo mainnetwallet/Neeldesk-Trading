@@ -797,10 +797,10 @@ def check_node() -> CheckResult:
 
 def check_pg_tools() -> CheckResult:
     """``pg_dump``/``pg_restore`` are needed by ``neeldesk backup``/``restore``."""
-    from neeldesk.services import backup as backup_service
+    from neeldesk.pgtools import find_pg_tool
 
-    dump = backup_service.find_pg_tool("pg_dump")
-    restore = backup_service.find_pg_tool("pg_restore")
+    dump = find_pg_tool("pg_dump")
+    restore = find_pg_tool("pg_restore")
     result = CheckResult(
         name="PostgreSQL client tools",
         ok=bool(dump and restore),
@@ -1354,6 +1354,56 @@ def _provision_with_admin(
 # --------------------------------------------------------------------------
 
 
+def _running_in_venv(root: Path) -> bool:
+    """True when this process already runs under the project's ``.venv`` interpreter."""
+    # `.venv/bin/python` is normally a symlink to the system interpreter, so the
+    # executable path cannot tell them apart; `sys.prefix` is the venv directory
+    # only for a process started from that venv.
+    if not venv_python(root).exists():
+        return False
+    return Path(sys.prefix).resolve() == venv_dir(root).resolve()
+
+
+def _resume_setup_in_venv(args: argparse.Namespace, console: Console, root: Path) -> int:
+    """Continue ``setup`` under the venv interpreter after dependencies are installed.
+
+    ``setup`` is started with whatever Python is on PATH, which has none of the
+    project's dependencies.  Once step 2 has installed them into ``.venv`` the
+    remaining work (settings, migrations, provisioning) imports pydantic and
+    SQLAlchemy, so it has to run under that interpreter.  Re-launching keeps the
+    behaviour identical on Linux, Windows and Termux.
+    """
+    selected = args.step or args.only
+    argv = [
+        str(venv_python(root)),
+        "-m",
+        "neeldesk.cli",
+        "setup",
+        "install" if selected == "all" else selected,
+    ]
+    # Options go after the subcommand: the `setup` subparser declares its own
+    # copies, and its defaults would overwrite values given before it.
+    for flag in ("json", "verbose", "dry_run", "yes", "require_postgres", "skip_frontend", "no_provision"):
+        if getattr(args, flag, False):
+            argv.append("--" + flag.replace("_", "-"))
+    if args.database_url:
+        argv += ["--database-url", args.database_url]
+    if args.admin_user:
+        argv += ["--admin-user", args.admin_user]
+    argv.append("--resume-in-venv")
+    env = dict(os.environ)
+    src = str(root / "src")
+    env["PYTHONPATH"] = src + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+    console.step("Continuing setup inside the virtual environment")
+    code = subprocess.call(argv, cwd=str(root), env=env)
+    if code != EXIT_OK:
+        return code
+    if selected == "all":
+        argv[argv.index("setup") + 1] = "database"
+        code = subprocess.call(argv, cwd=str(root), env=env)
+    return code
+
+
 def cmd_setup(args: argparse.Namespace, console: Console) -> int:
     """Idempotent three-step installation."""
     console.heading("NEELDESK setup")
@@ -1381,7 +1431,10 @@ def cmd_setup(args: argparse.Namespace, console: Console) -> int:
     if "install" in steps:
         console.heading("NEELDESK setup — step 2/3: local installation")
         ensure_env_file(args, console, root)
-        install_python_dependencies(args, console, root)
+        if not getattr(args, "resume_in_venv", False):
+            install_python_dependencies(args, console, root)
+            if not args.dry_run and not _running_in_venv(root) and venv_python(root).exists():
+                return _resume_setup_in_venv(args, console, root)
         # Migrations run before the frontend build: the API needs a schema, the
         # dashboard build is the slowest and least critical step.
         settings = load_settings(console=console)
@@ -3012,6 +3065,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="never prompt for admin credentials to create the role/database",
     )
     setup.add_argument("--admin-user", default=None, help="PostgreSQL admin login (default: postgres)")
+    # Internal: set when `setup` re-launches itself inside the freshly built .venv.
+    setup.add_argument("--resume-in-venv", action="store_true", help=argparse.SUPPRESS)
     setup.set_defaults(func=cmd_setup)
 
     # -- start ------------------------------------------------------------

@@ -79,3 +79,103 @@ def test_hardlink_mode_is_genuinely_broken_across_filesystems() -> None:
         pytest.skip("uv cache and workspace share a filesystem; hardlinks are safe here")
     # On a split layout we simply record the fact; the CLI fix is what matters.
     assert same_device is False
+
+
+# --------------------------------------------------------------------------
+# Bootstrap: `setup` must work BEFORE any dependency is installed
+# --------------------------------------------------------------------------
+#
+# Regression: on a fresh machine (e.g. Termux) `./neeldesk.sh setup` died in
+# step 1 with ``ModuleNotFoundError: No module named 'pydantic'``, because the
+# environment check imported the backup service (cryptography, pydantic,
+# SQLAlchemy) just to look for ``pg_dump``.  Step 2 is what installs those
+# packages, so step 1 must be dependency-free.
+
+import subprocess
+import sys
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _run_without_site_packages(*args: str) -> subprocess.CompletedProcess[str]:
+    """Run the CLI with ``-S`` so no third-party package can be imported."""
+    env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "VIRTUAL_ENV")}
+    env["PYTHONPATH"] = str(REPO_ROOT / "src")
+    return subprocess.run(
+        [sys.executable, "-S", "-m", "neeldesk.cli", *args],
+        capture_output=True,
+        text=True,
+        env=env,
+        cwd=str(REPO_ROOT),
+        timeout=120,
+    )
+
+
+def test_setup_check_needs_no_third_party_packages() -> None:
+    result = _run_without_site_packages("setup", "check")
+    output = result.stdout + result.stderr
+    assert "ModuleNotFoundError" not in output, output
+    assert "Unexpected error" not in output, output
+    assert "Environment check complete" in output, output
+    assert result.returncode == 0, output
+
+
+def test_pgtools_is_importable_without_third_party_packages() -> None:
+    result = _run_without_site_packages("--help")
+    assert result.returncode == 0, result.stderr
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    env["PYTHONPATH"] = str(REPO_ROOT / "src")
+    probe = subprocess.run(
+        [sys.executable, "-S", "-c", "import neeldesk.pgtools as m; m.find_pg_tool('pg_dump')"],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=60,
+    )
+    assert probe.returncode == 0, probe.stderr
+
+
+def test_backup_service_reexports_the_same_find_pg_tool() -> None:
+    from neeldesk import pgtools
+    from neeldesk.services import backup
+
+    assert backup.find_pg_tool is pgtools.find_pg_tool
+
+
+def test_resume_in_venv_puts_options_after_the_subcommand(monkeypatch, tmp_path) -> None:
+    """The `setup` subparser re-declares the common options with None defaults, so a
+    ``--database-url`` placed before ``setup`` is silently discarded."""
+    from neeldesk import cli
+
+    calls: list[list[str]] = []
+    monkeypatch.setattr(cli.subprocess, "call", lambda argv, **kw: calls.append(list(argv)) or 0)
+    monkeypatch.setattr(cli, "venv_python", lambda root=None: tmp_path / "py")
+
+    args = cli.build_parser().parse_args(
+        ["setup", "--database-url", "sqlite+aiosqlite:///./x.db", "--skip-frontend", "--yes"]
+    )
+    code = cli._resume_setup_in_venv(args, cli.Console(), tmp_path)
+
+    assert code == 0
+    assert len(calls) == 2, "install then database"
+    for argv, step in zip(calls, ("install", "database")):
+        sub = argv.index("setup")
+        assert argv[sub + 1] == step
+        assert argv.index("--database-url") > sub
+        assert argv[argv.index("--database-url") + 1] == "sqlite+aiosqlite:///./x.db"
+        assert "--skip-frontend" in argv and "--resume-in-venv" in argv
+
+
+def test_running_in_venv_is_false_for_a_symlinked_system_python(monkeypatch, tmp_path) -> None:
+    """`.venv/bin/python` is a symlink to the system interpreter, so comparing
+    executables says "same" even when the venv is not active."""
+    from neeldesk import cli
+
+    (tmp_path / ".venv" / "bin").mkdir(parents=True)
+    (tmp_path / ".venv" / "bin" / "python").symlink_to(sys.executable)
+    monkeypatch.setattr(cli, "venv_dir", lambda root=None: tmp_path / ".venv")
+    monkeypatch.setattr(cli, "venv_python", lambda root=None: tmp_path / ".venv" / "bin" / "python")
+    monkeypatch.setattr(cli.sys, "prefix", "/usr")
+    assert cli._running_in_venv(tmp_path) is False
+    monkeypatch.setattr(cli.sys, "prefix", str(tmp_path / ".venv"))
+    assert cli._running_in_venv(tmp_path) is True

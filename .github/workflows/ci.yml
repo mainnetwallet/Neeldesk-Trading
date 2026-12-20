@@ -77,19 +77,20 @@ jobs:
           enable-cache: true
 
       # -- Python dependencies ------------------------------------------------
-      # Prefer the pinned lockfile so CI matches production exactly. Without one,
+      # Prefer the pinned DEV lockfile (runtime deps + pytest, pytest-asyncio,
+      # pytest-cov); requirements.lock alone has no test runner. Without one,
       # fall back to an editable install of the project plus its dev extras.
       - name: Install Python dependencies (lockfile)
-        if: hashFiles('requirements.lock') != ''
+        if: hashFiles('requirements-dev.lock') != ''
         shell: bash
         # --link-mode=copy: uv hardlinks by default, and a hardlink cannot cross a
         # filesystem boundary. On a runner whose workspace and uv cache are on
         # different mounts that yields broken inodes that list but cannot be
         # imported. Copying is slower and always correct.
-        run: uv pip install --system --link-mode copy -r requirements.lock
+        run: uv pip install --system --link-mode copy -r requirements-dev.lock
 
       - name: "Install Python dependencies (fallback: editable + dev extras)"
-        if: hashFiles('requirements.lock') == ''
+        if: hashFiles('requirements-dev.lock') == ''
         shell: bash
         run: |
           if [ -f pyproject.toml ]; then
@@ -356,6 +357,8 @@ jobs:
     env:
       # The database-dependent tests read TEST_DATABASE_URL.
       TEST_DATABASE_URL: postgresql+psycopg://neeldesk:neeldesk_ci_password@127.0.0.1:5432/neeldesk_ci
+      # libpq tools (psql) reject the SQLAlchemy "+psycopg" driver suffix.
+      PSQL_URL: postgresql://neeldesk:neeldesk_ci_password@127.0.0.1:5432/neeldesk_ci
       DATABASE_URL: postgresql+psycopg://neeldesk:neeldesk_ci_password@127.0.0.1:5432/neeldesk_ci
       NEELDESK_ENV: test
       BACKUP_ENCRYPTION_PASSPHRASE: ci-only-not-a-real-secret
@@ -375,16 +378,16 @@ jobs:
           enable-cache: true
 
       - name: Install Python dependencies (lockfile)
-        if: hashFiles('requirements.lock') != ''
+        if: hashFiles('requirements-dev.lock') != ''
         shell: bash
         # --link-mode=copy: uv hardlinks by default, and a hardlink cannot cross a
         # filesystem boundary. On a runner whose workspace and uv cache are on
         # different mounts that yields broken inodes that list but cannot be
         # imported. Copying is slower and always correct.
-        run: uv pip install --system --link-mode copy -r requirements.lock
+        run: uv pip install --system --link-mode copy -r requirements-dev.lock
 
       - name: Install Python dependencies (fallback)
-        if: hashFiles('requirements.lock') == ''
+        if: hashFiles('requirements-dev.lock') == ''
         shell: bash
         run: |
           if [ -f pyproject.toml ]; then
@@ -409,8 +412,8 @@ jobs:
             echo "waiting for postgres ($attempt/30)"
             sleep 2
           done
-          psql "$TEST_DATABASE_URL" -c "SELECT version();"
-          psql "$TEST_DATABASE_URL" -c "SHOW server_version;"
+          psql "$PSQL_URL" -c "SELECT version();"
+          psql "$PSQL_URL" -c "SHOW server_version;"
 
       - name: Run database-independent tests
         shell: bash

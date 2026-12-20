@@ -92,6 +92,7 @@ from neeldesk.config import Settings
 from neeldesk.db import is_postgres, normalize_url
 from neeldesk.db.migrations import SCHEMA_VERSION
 from neeldesk.logging_setup import secret_values
+from neeldesk.pgtools import find_pg_tool
 
 logger = logging.getLogger("neeldesk.services.backup")
 
@@ -559,52 +560,8 @@ def sqlite_path_from_url(url: str) -> Path:
     return Path(raw_path).expanduser()
 
 
-def find_pg_tool(name: str) -> str | None:
-    """Locate ``pg_dump``/``pg_restore`` on PATH, then in the usual install dirs.
-
-    The spec forbids assuming PostgreSQL is installed: a missing tool is reported
-    as an actionable error, never as a traceback.
-    """
-    found = shutil.which(name)
-    if found:
-        return found
-    roots: list[Path] = []
-    if os.name == "nt":  # pragma: no cover - Windows search path
-        for base in (
-            os.environ.get("ProgramFiles", r"C:\Program Files"),
-            os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"),
-        ):
-            root = Path(base)
-            for vendor in ("PostgreSQL", "pgAdmin 4", "EDB"):
-                vendor_dir = root / vendor
-                if vendor_dir.is_dir():
-                    roots.append(vendor_dir)
-        roots.extend([Path(r"C:\PostgreSQL"), Path.home() / "scoop" / "apps" / "postgresql" / "current"])
-    else:
-        roots.extend(
-            [
-                Path("/usr/lib/postgresql"),
-                Path("/usr/pgsql"),
-                Path("/opt/homebrew/opt"),
-                Path("/usr/local/opt"),
-            ]
-        )
-    candidates: list[Path] = []
-    for root in roots:
-        try:
-            if not root.is_dir():
-                continue
-            # Versioned layouts: <root>/<version>/bin/<tool>
-            candidates.extend(sorted(root.glob(f"*/bin/{name}"), reverse=True))
-            candidates.extend(sorted(root.glob(f"bin/{name}"), reverse=True))
-            if os.name == "nt":  # pragma: no cover
-                candidates.extend(sorted(root.glob(f"{name}.exe"), reverse=True))
-        except OSError:  # pragma: no cover
-            continue
-    for candidate in candidates:
-        if candidate.is_file():
-            return str(candidate)
-    return None
+# `find_pg_tool` lives in the dependency-free `neeldesk.pgtools` so that
+# `neeldesk setup` can call it before any third-party package is installed.
 
 
 def _tool_env(url: str, *, extra: dict[str, str] | None = None) -> dict[str, str]:
