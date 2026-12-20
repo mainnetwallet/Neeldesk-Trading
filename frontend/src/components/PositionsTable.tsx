@@ -50,6 +50,11 @@ export function PositionsTable({
         className={selected ? 'row-selected' : undefined}
         data-testid={`position-row-${p.id}`}
         onClick={() => onSelectPosition(p)}
+        title={`${p.symbol} ${p.side} ${p.qty} @ ${formatPrice(p.entry_price)} · mark ${formatPrice(p.mark_price)} · stop ${
+          p.stop_price ? formatPrice(p.stop_price) : 'none'
+        } · loss at stop ${formatFixed(p.loss_at_stop, { dp: 2 })} · liq ${
+          p.liquidation_price ? formatPrice(p.liquidation_price) : 'n/a'
+        } · leverage ${p.leverage}x · margin ${formatFixed(p.isolated_margin, { dp: 2 })}`}
       >
         <td>
           <span className="flex items-center gap-1">
@@ -74,7 +79,7 @@ export function PositionsTable({
         <td className="text-right">
           <span className={`num text-[11px] ${signedClassNumber(p.return_pct)}`}>{formatPct(p.return_pct, 2)}</span>
         </td>
-        <td style={{ width: 54 }}>
+        <td style={{ width: 42 }}>
           <Bar
             ratio={p.exposure_pct / 100}
             color={p.side === 'LONG' ? 'var(--nd-long)' : 'var(--nd-short)'}
@@ -96,14 +101,6 @@ export function PositionsTable({
               UNPROT
             </Tag>
           )}
-        </td>
-        <td className="text-right num text-[11px]">
-          {p.stop_price ? formatPrice(p.stop_price) : <span className="text-ink3">none</span>}
-        </td>
-        <td className="text-right">
-          <span className="num text-[11px] text-short" title="USDT loss if the stop fills">
-            {formatFixed(p.loss_at_stop, { dp: 2 })}
-          </span>
         </td>
       </tr>
     );
@@ -152,12 +149,8 @@ export function PositionsTable({
                 u-pnl
               </th>
               <th className="text-right">ret</th>
-              <th>exposure</th>
-              <th>prot</th>
-              <th className="text-right">stop</th>
-              <th className="text-right" title="Loss at stop in USDT">
-                @stop
-              </th>
+              <th title="Exposure as a share of book equity">exp</th>
+              <th title="Protection state: PROTECTED / PROTECTION_PENDING / EXITING / UNPROTECTED">prot</th>
             </tr>
           </thead>
           <tbody>{positions.map(renderRow)}</tbody>
@@ -171,7 +164,7 @@ export function PositionsTable({
           <span className="label">recent fills</span>
           <span className="label-b">{fills.length} total</span>
         </div>
-        <div className="px-2 pb-1 flex items-center gap-2 overflow-x-auto" style={{ minHeight: 20 }}>
+        <div className="px-2 pb-1 flex items-center gap-2 overflow-x-auto min-w-0" style={{ minHeight: 20 }}>
           {recentFills.length === 0 ? (
             <span className="label-b text-ink3">no fills</span>
           ) : (

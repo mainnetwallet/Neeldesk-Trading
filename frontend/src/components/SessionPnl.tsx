@@ -207,8 +207,9 @@ export function SessionPnl({
         </div>
       </div>
 
-      {/* Intraday equity curve. */}
-      <div className="flex-1 min-h-0 relative" data-testid="session-equity-chart">
+      {/* Intraday equity curve. `min-h-[52px]` guarantees a drawable canvas even when the
+          panel lands in the shortest grid row. */}
+      <div className="flex-1 min-h-[52px] relative" data-testid="session-equity-chart">
         <div ref={setContainer} className="absolute inset-0" />
         {equityCurve.length === 0 ? (
           <div className="state-block">No intraday equity points</div>
