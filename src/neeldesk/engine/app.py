@@ -729,6 +729,9 @@ class EngineRuntime:
         """
         detail = detail or {}
         entry = {
+            # ``id`` is required by the dashboard (ack/dedupe) and by ``acknowledge``.
+            "id": (int(self.alerts[-1].get("id", 0)) + 1) if self.alerts else 1,
+            "book": None,
             "at": datetime.now(tz=UTC).isoformat(),
             "level": level,
             "code": code,

@@ -218,3 +218,27 @@ async def test_runtime_performance_payload_matches_contract(settings: Settings) 
     assert payload["series"]["drawdown"][0]["value"] == -0.5
     assert payload["books"][0]["book"] == "PAPER"
     assert payload["versus_shadow"]["verdict"]
+
+
+def test_contract_feeds_flattens_ws_snapshot_and_adds_rest() -> None:
+    """The WS manager nests feeds and has no ``rest``; the UI reads all four names."""
+    from types import SimpleNamespace
+
+    from neeldesk.api.app import contract_feeds
+
+    snapshot = {
+        "as_of": "x",
+        "feeds": {
+            "public": {"connected": True, "latency_ms": 40, "age_seconds": 0.3, "stale": False},
+            "market": {"connected": True, "latency_ms": 50, "age_seconds": None, "stale": True},
+        },
+        "running": True,
+    }
+    feeds = contract_feeds(snapshot, SimpleNamespace(health=SimpleNamespace(reconcile_ok=True)))
+    assert set(feeds) == {"public", "market", "private", "rest"}
+    assert feeds["public"]["connected"] is True
+    assert feeds["private"]["connected"] is False and feeds["private"]["stale"] is True
+    assert feeds["rest"]["connected"] is True
+    for item in feeds.values():
+        assert {"connected", "latency_ms", "age_seconds", "stale"} <= set(item)
+    assert set(contract_feeds({}, None)) == {"public", "market", "private", "rest"}

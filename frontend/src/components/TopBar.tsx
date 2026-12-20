@@ -75,8 +75,8 @@ export function TopBar({
   }, []);
 
   const book = activeBook === 'LIVE' ? liveBook : paperBook;
-  const staleFeeds = status ? FEEDS.filter((f) => status.feeds[f]?.stale).length : 0;
-  const maxLatency = status ? Math.max(...FEEDS.map((f) => status.feeds[f]?.latency_ms ?? 0)) : null;
+  const staleFeeds = status ? FEEDS.filter((f) => status.feeds?.[f]?.stale).length : 0;
+  const maxLatency = status ? Math.max(...FEEDS.map((f) => status.feeds?.[f]?.latency_ms ?? 0)) : null;
   const killState = status?.kill_switch.state ?? 'IDLE';
   const killActive = killState !== 'IDLE';
 
@@ -172,12 +172,12 @@ export function TopBar({
         {FEEDS.map((name) => (
           <StatusDot
             key={name}
-            ok={status?.feeds[name]?.connected ?? false}
-            stale={status?.feeds[name]?.stale ?? false}
+            ok={status?.feeds?.[name]?.connected ?? false}
+            stale={status?.feeds?.[name]?.stale ?? false}
             label={name}
             title={
               status
-                ? `${name}: ${status.feeds[name].connected ? 'connected' : 'offline'} · latency ${status.feeds[name].latency_ms}ms · age ${formatAge(status.feeds[name].age_seconds)}`
+                ? `${name}: ${status.feeds?.[name]?.connected ? 'connected' : 'offline'} · latency ${status.feeds?.[name]?.latency_ms}ms · age ${formatAge(status.feeds?.[name]?.age_seconds)}`
                 : `${name}: no status yet`
             }
           />

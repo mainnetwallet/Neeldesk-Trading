@@ -97,6 +97,39 @@ class BacktestBody(BaseModel):
 # --------------------------------------------------------------------------
 
 
+FEED_NAMES = ("public", "market", "private", "rest")
+
+
+def contract_feeds(snapshot: dict[str, Any] | None, runtime: Any = None) -> dict[str, dict[str, Any]]:
+    """Flat ``{public, market, private, rest}`` map required by ``GET /api/status``.
+
+    The WebSocket manager nests its categories under ``snapshot["feeds"]`` and has no
+    ``rest`` entry; the dashboard reads ``feeds[name].connected`` for all four names, so
+    every name is always present with the four contract fields.
+    """
+    raw = snapshot or {}
+    nested = raw.get("feeds") if isinstance(raw.get("feeds"), dict) else raw
+    feeds: dict[str, dict[str, Any]] = {}
+    for name in FEED_NAMES:
+        item = nested.get(name) if isinstance(nested, dict) else None
+        item = item if isinstance(item, dict) else {}
+        feeds[name] = {
+            "connected": bool(item.get("connected", False)),
+            "latency_ms": item.get("latency_ms") or 0,
+            "age_seconds": item.get("age_seconds"),
+            "stale": bool(item.get("stale", name != "rest")),
+        }
+    if not (isinstance(nested, dict) and isinstance(nested.get("rest"), dict)):
+        health = getattr(runtime, "health", None)
+        feeds["rest"] = {
+            "connected": bool(getattr(health, "reconcile_ok", False)),
+            "latency_ms": 0,
+            "age_seconds": 0.0,
+            "stale": False,
+        }
+    return feeds
+
+
 def create_app(
     settings: Settings,
     *,
@@ -496,7 +529,10 @@ def create_app(
             "kill_switch": kill_block,
             "paused": state["pause"]["paused"],
             "pause_reason": state["pause"]["reason"],
-            "feeds": serialize(feeds.snapshot()) if feeds is not None and hasattr(feeds, "snapshot") else {},
+            "feeds": contract_feeds(
+                serialize(feeds.snapshot()) if feeds is not None and hasattr(feeds, "snapshot") else {},
+                service("runtime"),
+            ),
             "books": [await book_view(Book.PAPER), await book_view(Book.LIVE)],
             "alerts": serialize(
                 await _maybe_await(service("alerts").recent(20))
