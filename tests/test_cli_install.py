@@ -245,3 +245,22 @@ def test_frontend_needs_build_when_dist_missing_or_stale(tmp_path) -> None:
 
     os.utime(source, (built.stat().st_mtime + 100,) * 2)
     assert frontend_needs_build(tmp_path) is True  # source newer than dist
+
+
+def test_run_command_resolves_npm_cmd_on_windows(monkeypatch) -> None:
+    import subprocess
+
+    import neeldesk.cli as cli
+
+    seen: dict[str, list[str]] = {}
+
+    def fake_run(argv, **kwargs):
+        seen["argv"] = argv
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(cli, "is_windows", lambda: True)
+    monkeypatch.setattr(cli, "which", lambda name: r"C:\nodejs\npm.cmd" if name == "npm" else None)
+    monkeypatch.setattr(cli.subprocess, "run", fake_run)
+    console = cli.Console() if hasattr(cli, "Console") else None
+    cli.run_command(cli.Command(["npm", "run", "build"], "build"), console)
+    assert seen["argv"] == [r"C:\nodejs\npm.cmd", "run", "build"]

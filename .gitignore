@@ -37,3 +37,6 @@ frontend/dist/
 frontend/playwright-report/
 frontend/test-results/
 node_modules/
+
+# npm cache used by the systemd unit
+.npm-cache/

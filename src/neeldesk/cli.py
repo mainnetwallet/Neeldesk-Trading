@@ -306,9 +306,14 @@ def run_command(
     if dry_run:
         console.info(f"[dry-run] would run: {command.render()}")
         return subprocess.CompletedProcess(command.argv, 0, "", "")
+    argv = list(command.argv)
+    if is_windows() and not command.shell and argv:
+        # CreateProcess only auto-appends ``.exe``, so a bare ``npm`` (``npm.cmd``) is not
+        # found. ``which`` honours PATHEXT and returns the real ``npm.cmd`` path.
+        argv[0] = which(argv[0]) or argv[0]
     try:
         completed = subprocess.run(
-            command.argv,
+            argv,
             cwd=str(command.cwd) if command.cwd else None,
             env=command.env,
             capture_output=True,
