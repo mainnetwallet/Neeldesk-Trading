@@ -572,8 +572,10 @@ def _tool_env(url: str, *, extra: dict[str, str] | None = None) -> dict[str, str
     if parts["password"]:
         env["PGPASSWORD"] = parts["password"]
     env["PGCONNECT_TIMEOUT"] = env.get("PGCONNECT_TIMEOUT", "15")
-    # Never let a stray .pgpass or service file redirect the target database.
-    env["PGSERVICE"] = ""
+    # Never let a stray service definition redirect the target database.  The
+    # variable must be REMOVED: libpq treats an empty PGSERVICE as a service
+    # literally named "" and fails with `definition of service "" not found`.
+    env.pop("PGSERVICE", None)
     if extra:
         env.update(extra)
     return env

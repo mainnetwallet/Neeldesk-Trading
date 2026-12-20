@@ -181,3 +181,21 @@ def test_running_in_venv_is_false_for_a_symlinked_system_python(monkeypatch, tmp
     assert cli._running_in_venv(tmp_path) is False
     monkeypatch.setattr(cli.sys, "prefix", str(tmp_path / ".venv"))
     assert cli._running_in_venv(tmp_path) is True
+
+
+# --------------------------------------------------------------------------
+# libpq child-process environment
+# --------------------------------------------------------------------------
+
+
+def test_pg_tool_env_never_sets_an_empty_pgservice(monkeypatch) -> None:
+    """An empty PGSERVICE makes libpq look for a service named "" and abort:
+    ``pg_dump: error: definition of service "" not found``.  It must be absent."""
+    from neeldesk.services import backup
+
+    monkeypatch.setenv("PGSERVICE", "stray")
+    monkeypatch.setenv("PGSERVICEFILE", "/tmp/stray.conf")
+    env = backup._tool_env("postgresql+psycopg://u:p%40ss@127.0.0.1:5432/db")
+    assert "PGSERVICE" not in env
+    assert "PGSERVICEFILE" not in env
+    assert env["PGPASSWORD"] == "p@ss"

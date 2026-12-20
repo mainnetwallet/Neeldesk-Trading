@@ -73,7 +73,10 @@ export default defineConfig({
     },
   ],
   webServer: {
-    command: `VITE_MOCK_API=1 npm run build:mock && npm run preview -- --port ${PORT} --host 127.0.0.1`,
+    // `VAR=1 cmd` is POSIX-only (cmd.exe on Windows cannot parse it), so the mock flag is
+    // passed through `env`, which Playwright applies on every platform.
+    command: `npm run build:mock && npm run preview -- --port ${PORT} --host 127.0.0.1`,
+    env: { VITE_MOCK_API: '1' },
     url: BASE_URL,
     reuseExistingServer: !process.env.CI,
     timeout: 240_000,
