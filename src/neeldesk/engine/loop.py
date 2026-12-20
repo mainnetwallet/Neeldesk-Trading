@@ -116,6 +116,32 @@ class ArmedPlan:
         }
 
 
+def _flatten_market_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    """Return a payload that also carries the normalised keys the loop reads.
+
+    The WebSocket manager publishes Binance's raw frames (``p`` for the mark or trade
+    price, ``b``/``a`` for the best bid/ask, ``k`` for a kline).  The handlers below were
+    written against ``price``/``bid``/``ask``/``close``/``timeframe``; without this
+    translation no mark ever reached the loop and the dashboard stayed empty.
+    """
+    out = dict(payload)
+    kline = payload.get("k")
+    if isinstance(kline, dict):
+        out.setdefault("close", kline.get("c"))
+        out.setdefault("timeframe", kline.get("i"))
+    bid, ask = payload.get("b"), payload.get("a")
+    if isinstance(bid, (str, int, float)) and isinstance(ask, (str, int, float)):
+        out.setdefault("bid", bid)
+        out.setdefault("ask", ask)
+        try:
+            out.setdefault("price", (to_decimal(bid) + to_decimal(ask)) / 2)
+        except Exception:
+            pass
+    if payload.get("p") is not None:
+        out.setdefault("price", payload["p"])
+    return out
+
+
 @dataclass(slots=True)
 class FastLoopStats:
     """Counters for the status endpoint and the logs."""
@@ -230,6 +256,8 @@ class FastLoop:
         self.active_by_symbol: dict[str, str] = {}
         self.divergences: list[Divergence] = []
         self.marks: dict[str, Decimal] = {}
+        #: Optional callback the engine uses to feed books, prints and candles.
+        self.market_hook: Callable[[Event], None] | None = None
         self.spreads: dict[str, Decimal] = {}
         self.data_age: dict[str, float] = {}
         self._running = False
@@ -283,6 +311,13 @@ class FastLoop:
     async def handle(self, event: Event) -> None:
         self.stats.events_processed += 1
         kind = event.kind
+        if self.market_hook is not None and kind in {
+            EventKind.BOOK_TICKER, EventKind.AGG_TRADE, EventKind.KLINE
+        }:
+            try:
+                self.market_hook(event)
+            except Exception:
+                logger.exception("Market-data hook failed for %s", kind.value)
         if kind in {EventKind.BOOK_TICKER, EventKind.DEPTH, EventKind.AGG_TRADE, EventKind.MARK_PRICE}:
             await self._on_price(event)
         elif kind is EventKind.CANDLE_CLOSED:
@@ -311,7 +346,7 @@ class FastLoop:
         symbol = event.symbol
         if not symbol:
             return
-        payload = event.payload
+        payload = _flatten_market_payload(event.payload)
         price = payload.get("price") or payload.get("mark_price") or payload.get("last")
         if price is not None:
             self.marks[symbol] = to_decimal(price)
@@ -330,14 +365,15 @@ class FastLoop:
 
     async def _on_kline(self, event: Event) -> None:
         symbol = event.symbol
-        if symbol and event.payload.get("close") is not None:
-            self.marks[symbol] = to_decimal(event.payload["close"])
+        close = _flatten_market_payload(event.payload).get("close")
+        if symbol and close is not None:
+            self.marks[symbol] = to_decimal(close)
 
     async def _on_candle_closed(self, event: Event) -> None:
         """A closed candle is the only place a setup may fire (spec section 5)."""
         symbol = event.symbol
-        payload = event.payload
-        timeframe = str(payload.get("timeframe", "15m"))
+        payload = _flatten_market_payload(event.payload)
+        timeframe = str(payload.get("timeframe") or "15m")
         if not symbol:
             return
         self.marks[symbol] = to_decimal(payload.get("close", self.marks.get(symbol, ZERO)))

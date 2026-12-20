@@ -42,6 +42,8 @@ from neeldesk.exchange.models import SymbolFilters
 from neeldesk.execution.base import Executor
 from neeldesk.execution.kill_switch import KillSwitch, KillSwitchState
 from neeldesk.execution.margin import MarginManager
+from neeldesk.data.indicators import Bar
+from neeldesk.execution.fills import BookLevel, OrderBookSnapshot, TradePrint
 from neeldesk.execution.paper import PaperExecutor
 from neeldesk.execution.protection import ProtectionController
 from neeldesk.execution.reconcile import Reconciler
@@ -143,6 +145,8 @@ class EngineRuntime:
         self.fills: list[dict[str, Any]] = []
         #: In-memory candle history, keyed by ``(symbol, timeframe)``.
         self._candles: dict[tuple[str, str], list[Any]] = {}
+        #: Last REST backfill time per ``(symbol, timeframe)`` (monotonic seconds).
+        self._backfilled_at: dict[tuple[str, str], float] = {}
         #: Highest leverage the exchange bracket allows, per symbol.
         self._bracket_max: dict[str, int] = {}
         #: Optional Telegram bot, wired by the CLI when a token is configured.
@@ -177,6 +181,7 @@ class EngineRuntime:
         self._jobs.append(asyncio.create_task(self._job_equity_snapshot(), name="job-equity"))
         self._jobs.append(asyncio.create_task(self._job_funding(), name="job-funding"))
         self._jobs.append(asyncio.create_task(self._job_candle_close(), name="job-candles"))
+        self._jobs.append(asyncio.create_task(self._job_backfill(), name="job-backfill"))
         self._jobs.append(asyncio.create_task(self._job_reconcile(), name="job-reconcile"))
 
         if self.ws is not None:
@@ -335,6 +340,7 @@ class EngineRuntime:
             alert=self._alert,
         )
         self.loop.setup_detector = self._detect_setups
+        self.loop.market_hook = self._on_market_event
         self.loop.meeting_hook = self._start_meeting
         self._build_ai()
 
@@ -450,7 +456,11 @@ class EngineRuntime:
                 with contextlib.suppress(Exception):
                     self.ws.subscribe(
                         "market",
-                        [f"{symbol.lower()}@markPrice@1s", f"{symbol.lower()}@kline_15m"],
+                        [
+                            f"{symbol.lower()}@markPrice@1s",
+                            f"{symbol.lower()}@kline_15m",
+                            f"{symbol.lower()}@aggTrade",
+                        ],
                     )
             await self.ws.start()
             while not self.stopping.is_set():
@@ -803,13 +813,119 @@ class EngineRuntime:
     # Read models for the dashboard
     # ------------------------------------------------------------------
 
+    def _on_market_event(self, event: Event) -> None:
+        """Feed the PAPER books, the tape and the candle history from raw WS frames."""
+        symbol = event.symbol
+        payload = event.payload
+        if not symbol:
+            return
+        paper = self.executors.get(Book.PAPER)
+        if event.kind is EventKind.BOOK_TICKER:
+            if paper is not None and hasattr(paper, "update_book") and "b" in payload and "a" in payload:
+                paper.update_book(
+                    OrderBookSnapshot(
+                        symbol=symbol,
+                        bids=[BookLevel(price=to_decimal(payload["b"]), qty=to_decimal(payload.get("B", "0")))],
+                        asks=[BookLevel(price=to_decimal(payload["a"]), qty=to_decimal(payload.get("A", "0")))],
+                        at=event.at,
+                    )
+                )
+        elif event.kind is EventKind.AGG_TRADE:
+            if paper is not None and hasattr(paper, "add_print") and "p" in payload and "q" in payload:
+                trade_at = event.at
+                if payload.get("T") is not None:
+                    trade_at = datetime.fromtimestamp(int(payload["T"]) / 1000, tz=UTC)
+                paper.add_print(
+                    symbol,
+                    TradePrint(
+                        price=to_decimal(payload["p"]),
+                        qty=to_decimal(payload["q"]),
+                        at=trade_at,
+                        is_buyer_maker=bool(payload.get("m", False)),
+                    ),
+                )
+        elif event.kind is EventKind.KLINE:
+            kline = payload.get("k")
+            if isinstance(kline, dict) and kline.get("t") is not None:
+                self.ingest_candle(
+                    symbol,
+                    str(kline.get("i") or "15m"),
+                    Bar(
+                        time=datetime.fromtimestamp(int(kline["t"]) / 1000, tz=UTC),
+                        open=to_decimal(kline["o"]),
+                        high=to_decimal(kline["h"]),
+                        low=to_decimal(kline["l"]),
+                        close=to_decimal(kline["c"]),
+                        volume=to_decimal(kline["v"]),
+                        quote_volume=to_decimal(kline.get("q", "0")),
+                        trades=int(kline.get("n", 0) or 0),
+                        closed=bool(kline.get("x", False)),
+                    ),
+                )
+
+    async def _backfill_candles(self, symbol: str, timeframe: str, limit: int = 300) -> int:
+        """Load recent klines over REST into the in-memory history (best effort)."""
+        if self.rest is None:
+            return 0
+        key = (symbol, timeframe)
+        self._backfilled_at[key] = time.monotonic()
+        try:
+            rows = await asyncio.wait_for(
+                self.rest.get_klines(symbol, timeframe, limit=limit), timeout=20.0
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning("Candle backfill failed for %s %s: %s", symbol, timeframe, exc)
+            return 0
+        for row in rows:
+            self.ingest_candle(
+                symbol,
+                timeframe,
+                Bar(
+                    time=row.open_time,
+                    open=row.open,
+                    high=row.high,
+                    low=row.low,
+                    close=row.close,
+                    volume=row.volume,
+                    quote_volume=row.quote_volume,
+                    trades=row.trades,
+                    closed=row.closed,
+                ),
+                keep=max(600, limit),
+            )
+        if rows and self.loop is not None and symbol not in self.loop.marks:
+            self.loop.marks[symbol] = rows[-1].close
+        return len(rows)
+
+    async def _job_backfill(self) -> None:
+        """Warm the 15m history so the detectors and the chart have data at start-up."""
+        await asyncio.sleep(3)
+        for symbol in list(self.filters)[: self.settings.universe_size]:
+            if self.stopping.is_set():
+                return
+            if not self._candles.get((symbol, "15m")):
+                await self._backfill_candles(symbol, "15m")
+            await asyncio.sleep(0.3)
+
     def ingest_candle(self, symbol: str, timeframe: str, bar: Any, *, keep: int = 600) -> None:
         """Append a candle to the in-memory history used by the detectors."""
         bucket = self._candles.setdefault((symbol, timeframe), [])
         if bucket and bucket[-1].time == bar.time:
             bucket[-1] = bar
-        else:
+        elif not bucket or bar.time > bucket[-1].time:
             bucket.append(bar)
+        else:
+            for index in range(len(bucket) - 1, -1, -1):
+                if bucket[index].time == bar.time:
+                    bucket[index] = bar
+                    break
+                if bucket[index].time < bar.time:
+                    bucket.insert(index + 1, bar)
+                    break
+            else:
+                bucket.insert(0, bar)
         if len(bucket) > keep:
             del bucket[:-keep]
 
@@ -878,6 +994,14 @@ class EngineRuntime:
 
     async def chart_payload(self, symbol: str, timeframe: str, limit: int) -> dict[str, Any] | None:
         bars = self._bars_for(symbol, timeframe)
+        # Only 15m is streamed over the WebSocket; every other timeframe (and any empty
+        # history) is filled over REST on demand and refreshed at most every 20 seconds.
+        last = self._backfilled_at.get((symbol, timeframe))
+        stale = last is None or (time.monotonic() - last) > (300 if timeframe == "15m" else 20)
+        if not bars or (timeframe != "15m" and stale):
+            if last is None or stale:
+                await self._backfill_candles(symbol, timeframe, limit=max(300, min(limit, 1000)))
+                bars = self._bars_for(symbol, timeframe)
         if not bars:
             return None
         bars = bars[-limit:]
