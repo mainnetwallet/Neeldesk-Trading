@@ -57,9 +57,13 @@ export function PositionsTable({
         } · leverage ${p.leverage}x · margin ${formatFixed(p.isolated_margin, { dp: 2 })}`}
       >
         <td>
-          <span className="flex items-center gap-1">
+          <span className="flex items-center gap-0.5">
             <BookTag book={p.book} />
-            {p.is_foreign ? <Tag kind="warn" title="Foreign manual position — displayed and counted, never touched">FOREIGN</Tag> : null}
+            {p.is_foreign ? (
+              <Tag kind="warn" title="Foreign manual position — displayed and counted, never touched">
+                FRN
+              </Tag>
+            ) : null}
           </span>
         </td>
         <td className="text-ink" title={p.plan_id ?? 'no plan'}>
@@ -68,9 +72,9 @@ export function PositionsTable({
         <td>
           <SideTag side={p.side} />
         </td>
-        <td className="text-right num text-[11px]">{formatQty(p.qty, 4)}</td>
+        <td className="text-right num text-[11px]">{formatQty(p.qty, 3)}</td>
         <td className="text-right num text-[11px]">{formatPrice(p.entry_price)}</td>
-        <td className="text-right num text-[11px]">{formatPrice(p.mark_price)}</td>
+        <td className="text-right num text-[11px] text-ink2">{formatPrice(p.mark_price)}</td>
         <td className="text-right">
           <span className={`num text-[11px] ${signedClassNumber(Number(p.unrealized_pnl))}`} data-testid={`position-upnl-${p.id}`}>
             {formatFixed(p.unrealized_pnl, { dp: 2, signed: true })}
@@ -90,7 +94,7 @@ export function PositionsTable({
         <td className="text-right">
           {p.protection_state === 'PROTECTED' ? (
             <Tag kind="long" title="stop is live on the exchange">
-              PROT
+              OK
             </Tag>
           ) : p.protection_state === 'PROTECTION_PENDING' ? (
             <Tag kind="warn">PEND</Tag>

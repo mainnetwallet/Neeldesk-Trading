@@ -120,9 +120,17 @@ export function SessionPnl({
       .sort((a, b) => a.time - b.time);
     area.setData(ownPoints);
 
-    const series = perf?.series.equity ?? [];
-    const other = series
-      .filter((p) => p.book !== book)
+    // Only books on a comparable scale are overlaid. The code-only shadow book starts at
+    // BENCHMARK_BALANCE (10,000 USDT) while PAPER starts at 20 USDT, so mixing them would
+    // flatten the active book's curve against the shadow's axis.
+    const activeEquity = equityCurve.length > 0 ? Number(equityCurve[equityCurve.length - 1].value) : null;
+    const comparable =
+      activeEquity === null
+        ? []
+        : (perf?.series.equity ?? []).filter(
+            (p) => p.book !== book && Math.abs(Number(p.value)) <= Math.abs(activeEquity) * 5,
+          );
+    const other = comparable
       .map((p) => ({ time: toUtc(Math.floor(Date.parse(p.ts) / 1000)), value: Number(p.value) }))
       .filter((p) => Number.isFinite(p.time) && Number.isFinite(p.value))
       .sort((a, b) => a.time - b.time);

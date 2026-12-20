@@ -24,24 +24,20 @@ from neeldesk.config import Direction, Regime, SetupId
 from neeldesk.money import ZERO, to_decimal
 
 
-@dataclass(slots=True)
-class Bar:
-    """One OHLCV bar.  Mirrors :class:`neeldesk.data.indicators.Bar`.
-
-    Defined locally as a duck-typed protocol so the detectors can be tested with
-    the lightest possible fixture and cannot accidentally depend on the
-    indicator module's internals.
-    """
-
-    time: datetime
-    open: Decimal
-    high: Decimal
-    low: Decimal
-    close: Decimal
-    volume: Decimal = ZERO
-    quote_volume: Decimal = ZERO
-    trades: int = 0
-    closed: bool = True
+# --------------------------------------------------------------------------
+# Bar
+# --------------------------------------------------------------------------
+#
+# ``Bar`` is *re-exported* from :mod:`neeldesk.data.indicators` rather than
+# redefined here.  An earlier version declared a second, structurally similar
+# ``Bar`` in this module; the two drifted (the indicator version carries
+# ``range``, ``typical_price``, ``is_bullish`` and ISO/millisecond coercion) and
+# the backtester crashed with ``AttributeError: 'Bar' object has no attribute
+# 'range'`` as soon as it handed setup bars to an indicator.
+#
+# One canonical type removes that whole class of bug: the setup detectors, the
+# indicators, the backtester and the chart renderer all share it.
+from neeldesk.data.indicators import Bar
 
 
 @dataclass(slots=True)

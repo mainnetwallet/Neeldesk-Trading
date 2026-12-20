@@ -26,20 +26,20 @@ export function LeftNav({ active, criticalAlerts, executionMode, killState }: Le
   const killActive = killState !== null && killState !== 'IDLE';
   return (
     <nav
-      className="shrink-0 border-r border-line bg-panel flex flex-col min-h-0 w-[132px] max-[1400px]:w-[40px]"
+      className="shrink-0 border-r border-line bg-panel flex flex-col min-h-0 w-[132px] max-[1400px]:w-[40px] max-[480px]:w-full max-[480px]:flex-row max-[480px]:border-r-0 max-[480px]:border-b max-[480px]:min-h-0"
       aria-label="Primary navigation"
       data-testid="leftnav"
     >
-      <ul className="list-none m-0 p-0 flex-1 overflow-y-auto">
+      <ul className="list-none m-0 p-0 flex-1 overflow-y-auto max-[480px]:flex max-[480px]:flex-row max-[480px]:overflow-x-auto max-[480px]:flex-none">
         {NAV_ITEMS.map((item) => {
           const isActive = item.name === active;
           return (
             <li key={item.name}>
               <a
                 href={href(item.name)}
-                className={`flex items-center gap-2 px-2 py-[5px] no-underline border-l-2 ${
+                className={`flex items-center gap-2 px-2 py-[5px] no-underline border-l-2 max-[480px]:flex-col max-[480px]:gap-0 max-[480px]:px-2.5 max-[480px]:py-1 max-[480px]:border-l-0 max-[480px]:border-b-2 max-[480px]:shrink-0 ${
                   isActive
-                    ? 'border-l-accent bg-[var(--nd-selected)] text-ink'
+                    ? 'border-l-accent bg-[var(--nd-selected)] text-ink max-[480px]:border-b-accent max-[480px]:border-l-transparent'
                     : 'border-l-transparent text-ink2 hover:bg-[var(--nd-hover)] hover:text-ink'
                 }`}
                 aria-current={isActive ? 'page' : undefined}
@@ -49,7 +49,7 @@ export function LeftNav({ active, criticalAlerts, executionMode, killState }: Le
                 <span aria-hidden="true" className="w-[14px] text-center text-[12px] shrink-0">
                   {GLYPH[item.name]}
                 </span>
-                <span className="text-[11.5px] max-[1400px]:hidden truncate">{item.label}</span>
+                <span className="text-[11.5px] max-[1400px]:hidden max-[480px]:inline max-[480px]:text-[9.5px] max-[480px]:leading-none truncate">{item.label}</span>
                 {item.name === 'settings' && criticalAlerts > 0 ? (
                   <span
                     className="ml-auto num text-[10.5px] px-1 max-[1400px]:hidden"
@@ -65,7 +65,7 @@ export function LeftNav({ active, criticalAlerts, executionMode, killState }: Le
         })}
       </ul>
 
-      <div className="border-t border-line px-2 py-1.5 flex flex-col gap-1 max-[1400px]:px-1">
+      <div className="border-t border-line px-2 py-1.5 flex flex-col gap-1 max-[1400px]:px-1 max-[480px]:hidden">
         <span className="label max-[1400px]:hidden">mode</span>
         <span className="num text-[10.5px] text-ink2 truncate" title="Execution mode (MIRROR sizes one AI decision per book; INDEPENDENT sizes per book)">
           {executionMode ?? 'n/a'}
