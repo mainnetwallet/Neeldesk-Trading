@@ -17,6 +17,8 @@ Design notes
 
 from __future__ import annotations
 
+import logging
+
 import hashlib
 import hmac
 import json
@@ -187,9 +189,10 @@ class Settings(BaseSettings):
     # -- 3. Binance --------------------------------------------------------
     # Two endpoint/credential sets live side by side.  ``NEELDESK_ENV`` picks one: ``prod`` uses
     # the LIVE set, every other environment (demo, testnet, test) the DEMO set.  The four
-    # ``binance_*`` fields below are the *effective* values the rest of the code reads; they are
-    # filled from the matching set unless ``BINANCE_REST_URL`` / ``BINANCE_WS_URL`` /
-    # ``BINANCE_API_KEY`` / ``BINANCE_API_SECRET`` are set explicitly (an explicit value wins).
+    # ``binance_*`` fields below are the *effective* values the rest of the code reads.  URLs come
+    # from the matching set unless ``BINANCE_REST_URL`` / ``BINANCE_WS_URL`` are set explicitly.
+    # The key and secret always come from the matching set; the old single ``BINANCE_API_KEY`` /
+    # ``BINANCE_API_SECRET`` is only a fallback when that set has no key.
     binance_demo_rest_url: str = Field(
         default="https://demo-fapi.binance.com", alias="BINANCE_DEMO_REST_URL"
     )
@@ -411,19 +414,37 @@ class Settings(BaseSettings):
         """Fill the effective Binance URLs and credentials from the set ``NEELDESK_ENV`` selects.
 
         ``prod`` -> the LIVE set (mainnet); ``demo`` / ``testnet`` / ``test`` -> the DEMO set.
-        An explicitly configured ``BINANCE_*`` value is left alone.  The host guard still decides
-        whether a URL is allowed for the environment, so a mismatch is refused, never followed.
+        An explicitly configured ``BINANCE_REST_URL`` / ``BINANCE_WS_URL`` is left alone (the host
+        guard still refuses a URL that does not match the environment).
+
+        Keys are never shared between the sets: the selected set's key *and* secret are used as
+        a pair.  The old single ``BINANCE_API_KEY`` / ``BINANCE_API_SECRET`` pair is only a
+        fallback when the selected set has no key at all, and it is reported, because it cannot
+        say which set it belongs to.
         """
         live = self.neeldesk_env.is_production
-        chosen = {
+        for field_name, value in {
             "binance_rest_url": self.binance_live_rest_url if live else self.binance_demo_rest_url,
             "binance_ws_url": self.binance_live_ws_url if live else self.binance_demo_ws_url,
-            "binance_api_key": self.binance_live_api_key if live else self.binance_demo_api_key,
-            "binance_api_secret": self.binance_live_api_secret if live else self.binance_demo_api_secret,
-        }
-        for field_name, value in chosen.items():
+        }.items():
             if not getattr(self, field_name):
                 object.__setattr__(self, field_name, value)
+
+        set_name = "LIVE" if live else "DEMO"
+        mode_key = self.binance_live_api_key if live else self.binance_demo_api_key
+        mode_secret = self.binance_live_api_secret if live else self.binance_demo_api_secret
+        if mode_key or mode_secret:
+            object.__setattr__(self, "binance_api_key", mode_key)
+            object.__setattr__(self, "binance_api_secret", mode_secret)
+        elif self.binance_api_key or self.binance_api_secret:
+            logging.getLogger("neeldesk.config").warning(
+                "Using the old single BINANCE_API_KEY / BINANCE_API_SECRET for the %s set. Move "
+                "them to BINANCE_%s_API_KEY / BINANCE_%s_API_SECRET so demo and live keys can "
+                "never be mixed up.",
+                set_name,
+                set_name,
+                set_name,
+            )
         return self
 
     @model_validator(mode="after")

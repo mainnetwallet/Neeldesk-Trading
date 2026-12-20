@@ -51,15 +51,35 @@ def test_switching_the_environment_changes_the_config_hash():
     assert _settings("demo").config_hash() != _settings("prod").config_hash()
 
 
-def test_an_explicit_single_set_value_still_wins():
+def test_an_explicit_url_override_still_wins_but_keys_stay_with_their_set():
     s = _settings(
         "demo",
         BINANCE_REST_URL="https://testnet.binancefuture.com",
         BINANCE_API_KEY="e" * 64,
+        BINANCE_API_SECRET="legacy-secret",
     )
     assert s.binance_rest_url == "https://testnet.binancefuture.com"
-    assert s.binance_api_key == "e" * 64
-    assert s.binance_api_secret == "demo-secret"  # unset fields still follow the environment
+    # The selected set's key wins over the old single key, as a pair.
+    assert (s.binance_api_key, s.binance_api_secret) == (DEMO_KEY, "demo-secret")
+
+
+def test_a_key_is_never_taken_from_the_other_set():
+    s = Settings(_env_file=None, NEELDESK_ENV="demo", SESSION_SECRET_KEY="t" * 64,
+                 BINANCE_LIVE_API_KEY=LIVE_KEY, BINANCE_LIVE_API_SECRET="live-secret")
+    assert (s.binance_api_key, s.binance_api_secret) == ("", "")  # demo set is empty: no live key leaks in
+    p = Settings(_env_file=None, NEELDESK_ENV="prod", SESSION_SECRET_KEY="t" * 64,
+                 BINANCE_DEMO_API_KEY=DEMO_KEY, BINANCE_DEMO_API_SECRET="demo-secret")
+    assert (p.binance_api_key, p.binance_api_secret) == ("", "")
+
+
+def test_the_old_single_key_is_only_a_fallback_and_is_reported(caplog):
+    import logging
+
+    with caplog.at_level(logging.WARNING, logger="neeldesk.config"):
+        s = Settings(_env_file=None, NEELDESK_ENV="demo", SESSION_SECRET_KEY="t" * 64,
+                     BINANCE_API_KEY="o" * 64, BINANCE_API_SECRET="old-secret")
+    assert (s.binance_api_key, s.binance_api_secret) == ("o" * 64, "old-secret")
+    assert "BINANCE_DEMO_API_KEY" in caplog.text
 
 
 def test_a_live_url_in_demo_is_not_followed_blindly():
