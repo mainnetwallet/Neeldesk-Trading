@@ -242,3 +242,43 @@ def test_contract_feeds_flattens_ws_snapshot_and_adds_rest() -> None:
     for item in feeds.values():
         assert {"connected", "latency_ms", "age_seconds", "stale"} <= set(item)
     assert set(contract_feeds({}, None)) == {"public", "market", "private", "rest"}
+
+
+def test_runtime_providers_are_merged_with_cli_plumbing_services(settings: Settings) -> None:
+    """`neeldesk start` passes plumbing services; the runtime's providers must still be found.
+
+    Regression: a non-empty ``services`` dict short-circuited runtime resolution, so every
+    dashboard call failed with "executors is not available yet".
+    """
+    from types import SimpleNamespace
+
+    from neeldesk.engine.app import set_active_runtime
+
+    async def market_strip() -> dict:
+        return {"as_of": "2026-01-01T00:00:00+00:00", "items": []}
+
+    runtime = SimpleNamespace(
+        kill_switch=None,
+        services=lambda: {"executors": {}, "market_strip": market_strip},
+    )
+    auth = AuthManager(
+        username="admin", password_hash=hash_password(PASSWORD, iterations=10_000), secret="s" * 64
+    )
+    set_active_runtime(runtime)  # type: ignore[arg-type]
+    try:
+        app = create_app(
+            settings,
+            services={"stop_callback": lambda: None, "engine": object()},
+            auth=auth,
+            control_token="control-token",
+        )
+        client = TestClient(app)
+        assert client.post("/api/auth/login", json={"username": "admin", "password": PASSWORD}).status_code == 200
+        response = client.get("/api/market/strip")
+        assert response.status_code == 200
+        assert response.json()["items"] == []
+        # Executors now resolve (empty here), so the toggle reports a missing book, not "executors".
+        toggled = client.post("/api/books/PAPER/toggle", json={"enabled": True})
+        assert "executors is not available" not in toggled.text
+    finally:
+        set_active_runtime(None)

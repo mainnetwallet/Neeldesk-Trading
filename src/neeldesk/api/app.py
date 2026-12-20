@@ -152,19 +152,25 @@ def create_app(
     # and we resolve it lazily on first use.  Services passed explicitly always
     # win, which is what the tests rely on.
     def resolve_services() -> dict[str, Any]:
-        if state["services"]:
-            return state["services"]
+        explicit: dict[str, Any] = state["services"]
+        # Tests (and embedders) that pass their own executors always win.
+        if "executors" in explicit:
+            return explicit
         try:
             from neeldesk.engine.app import get_active_runtime
 
             runtime = get_active_runtime()
         except Exception:  # pragma: no cover - engine not installed
-            return {}
+            return explicit
         if runtime is None:
-            return {}
-        state["services"] = runtime.services()
-        state["services"]["kill_switch"] = runtime.kill_switch
-        return state["services"]
+            return explicit
+        # ``neeldesk start`` passes plumbing (stop callback, DB engine, lock) as ``services``,
+        # so the dict is never empty. The runtime's providers must still be merged in, and
+        # recomputed per call because the runtime builds its executors during ``start()``,
+        # after the first request may already have arrived.
+        merged = {**runtime.services(), "kill_switch": runtime.kill_switch}
+        merged.update(explicit)
+        return merged
 
     state = {
         "settings": settings,
