@@ -348,7 +348,7 @@ def create_app(
         try:
             snapshot = await executor.snapshot()
         except Exception as exc:
-            logger.warning("Snapshot failed for the %s book: %s", book.value, exc)
+            _log_snapshot_failure(book.value, exc)
             view = empty_book_view(book)
             view["enabled"] = bool(getattr(executor, "enabled", False))
             return view
@@ -1133,6 +1133,29 @@ def create_app(
         )
 
     return app
+
+
+_SNAPSHOT_LOG_EVERY_SECONDS = 300.0
+_snapshot_log_seen: dict[tuple[str, str], float] = {}
+
+
+def _log_snapshot_failure(book: str, exc: Exception) -> None:
+    """Warn about a failing book snapshot once per cause per few minutes.
+
+    The dashboard polls every few seconds, so an unchanged failure (a bad key, an
+    unreachable exchange) would otherwise repeat the same line endlessly.
+    """
+    key = (book, str(exc))
+    now = time.monotonic()
+    last = _snapshot_log_seen.get(key)
+    if last is not None and now - last < _SNAPSHOT_LOG_EVERY_SECONDS:
+        logger.debug("Snapshot still failing for the %s book: %s", book, exc)
+        return
+    _snapshot_log_seen[key] = now
+    logger.warning(
+        "Snapshot failed for the %s book: %s (repeats are hidden for %d min)",
+        book, exc, int(_SNAPSHOT_LOG_EVERY_SECONDS // 60),
+    )
 
 
 async def _maybe_await(value: Any) -> Any:

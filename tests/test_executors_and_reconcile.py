@@ -373,3 +373,36 @@ async def test_reconcile_never_touches_foreign_positions() -> None:
     assert not any("MANUALUSDT" in call for call in executor.cancelled), (
         "a FOREIGN symbol must never have its orders cancelled"
     )
+
+
+async def test_an_unreachable_exchange_is_one_warning_not_a_traceback(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    import logging
+
+    from neeldesk.exchange.rest import BinanceAPIError
+
+    class BadKey:
+        async def open_orders(self) -> list[object]:
+            raise BinanceAPIError(-2014, "API-key format invalid.", status_code=401)
+
+    with caplog.at_level(logging.WARNING, logger="neeldesk.execution.reconcile"):
+        report = await Reconciler(instance_id="nd-main-01").reconcile(BadKey(), Book.LIVE)
+    assert report.ok is False and "-2014" in (report.error or "")
+    records = [r for r in caplog.records if r.name == "neeldesk.execution.reconcile"]
+    assert [r.levelno for r in records] == [logging.WARNING]
+    assert records[0].exc_info is None
+
+
+def test_a_repeating_snapshot_failure_is_logged_once(caplog: pytest.LogCaptureFixture) -> None:
+    import logging
+
+    from neeldesk.api import app as api_app
+
+    api_app._snapshot_log_seen.clear()
+    with caplog.at_level(logging.WARNING, logger="neeldesk.api"):
+        for _ in range(5):
+            api_app._log_snapshot_failure("LIVE", RuntimeError("bad key"))
+        api_app._log_snapshot_failure("LIVE", RuntimeError("a different problem"))
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 2

@@ -98,6 +98,12 @@ def register_sqlite_adapters() -> None:
     from decimal import Decimal
 
     sqlite3.register_adapter(Decimal, lambda value: str(value))
+    # Python 3.12 deprecates sqlite3's built-in datetime adapter.  Register the same
+    # conversion explicitly (``isoformat(" ")``, exactly what the default produced) so
+    # stored values are unchanged and the DeprecationWarning goes away.
+    from datetime import datetime
+
+    sqlite3.register_adapter(datetime, lambda value: value.isoformat(" "))
     _sqlite_adapters_registered = True
 
 

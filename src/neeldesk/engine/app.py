@@ -399,6 +399,7 @@ class EngineRuntime:
 
     async def _reconcile_first(self) -> None:
         """Spec section 2: reconcile before any new entry is allowed."""
+        unverified: list[str] = []
         for book, executor in self.executors.items():
             if book is Book.LIVE and not self.settings.allow_live:
                 # Still reconcile: open LIVE positions must keep being protected.
@@ -411,7 +412,10 @@ class EngineRuntime:
             except Exception as exc:
                 logger.error("Reconciliation failed for the %s book: %s", book.value, exc)
                 self.health.last_error = f"{book.value} reconcile: {exc}"
+                unverified.append(book.value)
                 continue
+            if not report.ok:
+                unverified.append(book.value)
             self.health.reconcile_ok = self.health.reconcile_ok or report.ok
             if self.loop is not None:
                 self.loop.register_foreign_symbols(self.reconciler.foreign_symbols[book])
@@ -436,7 +440,14 @@ class EngineRuntime:
                     reference_price=position.mark_price,
                 )
         self.health.reconciled = True
-        logger.info("Reconciliation complete; the fast loop may now take new entries")
+        if unverified:
+            logger.warning(
+                "Reconciliation finished, but the %s book could not be verified against the exchange; "
+                "the fast loop may now take new entries on the other book(s)",
+                "/".join(unverified),
+            )
+        else:
+            logger.info("Reconciliation complete; the fast loop may now take new entries")
 
     # ------------------------------------------------------------------
     # Background jobs

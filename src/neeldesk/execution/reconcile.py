@@ -36,6 +36,7 @@ from enum import Enum
 from typing import Any, Awaitable, Callable, Iterable
 
 from neeldesk.config import Book
+from neeldesk.exchange.rest import BinanceError
 from neeldesk.exchange.models import (
     ExchangeAlgoOrder,
     ExchangeOrder,
@@ -245,6 +246,12 @@ class Reconciler:
             report.orphan_symbols = sorted(orphan_symbols)
             report.unprotected_symbols = sorted(set(unprotected))
             report.ok = report.error is None
+        except BinanceError as exc:
+            # The exchange was unreachable or rejected the request (bad key, timeout...).
+            # That is an operating condition, not a bug: one line, no traceback.
+            report.error = str(exc)
+            report.ok = False
+            logger.warning("Reconciliation could not run for the %s book: %s", book.value, exc)
         except Exception as exc:  # pragma: no cover - network
             report.error = str(exc)
             report.ok = False
