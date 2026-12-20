@@ -28,9 +28,10 @@ Resilience
 ----------
 * Exponential backoff **with jitter** between reconnects.
 * Proactive reconnect before the 24-hour server-side disconnect.
-* Protocol-level ping/pong is handled by ``websockets``; an application-level
-  ``{"method":"PING"}`` is additionally sent every three minutes, matching the
-  server's own three-minute ping cadence.
+* Protocol-level ping/pong is handled by ``websockets``; a protocol-level ping
+  frame is additionally sent every three minutes.  (Binance does **not** accept a
+  JSON ``{"method":"PING"}`` message: it replies with a control error and closes
+  the socket with code 1008, so none is ever sent.)
 * A silence watchdog (default 10 minutes) treats a quiet socket as dead and forces
   a reconnect, so a half-open TCP connection cannot masquerade as a live feed.
 * No exception ever escapes into the caller: everything is logged and retried.
@@ -927,21 +928,27 @@ class RoutedWebSocketManager:
     # ------------------------------------------------------------------
 
     async def _heartbeat(self, category: str, connection: Any) -> None:
-        """Send an application-level PING every ``ping_interval_seconds``.
+        """Send a protocol-level ping every ``ping_interval_seconds``.
 
-        The protocol-level ping/pong is handled by ``websockets``; this mirrors the
-        server's own three-minute cadence and keeps intermediaries from idling the
-        socket out.
+        ``websockets`` already answers the server's pings and pings on its own; this
+        extra frame keeps intermediaries from idling the socket out.  It is a real
+        WebSocket ping frame, *not* a JSON message: Binance rejects a
+        ``{"method": "PING"}`` text frame with "unknown variant `PING`" and then
+        closes the connection (1008 Invalid request), which made every feed
+        reconnect after the first interval.
         """
         while True:
             await self._sleep(self.ping_interval_seconds)
-            self._request_id += 1
-            frame = {"method": "PING", "id": self._request_id}
             try:
-                await connection.send(json.dumps(frame))
+                waiter = await connection.ping()
             except Exception as exc:
-                logger.debug("ws %s app-level ping failed: %r", category, exc)
+                logger.debug("ws %s ping failed: %r", category, exc)
                 return
+            # Nobody awaits the pong; consume its result so a socket that closes
+            # first does not log "exception was never retrieved".
+            add_done_callback = getattr(waiter, "add_done_callback", None)
+            if add_done_callback is not None:
+                add_done_callback(lambda fut: fut.cancelled() or fut.exception())
 
     async def _watchdog(self, category: str, connection: Any) -> None:
         """Force a reconnect when the socket has been silent too long, or hits TTL."""
