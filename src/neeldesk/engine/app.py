@@ -742,8 +742,6 @@ class EngineRuntime:
             "kill_switch_active": self.kill_switch.active,
             "foreign_instance_detected": self.reconciler.foreign_instance_detected[Book.PAPER],
             "book_enabled": snapshot.enabled,
-            "live_allowed": self.settings.allow_live,
-            "preflight_valid": False,
             "protection_ok": self.protection.allows_new_entry(Book.PAPER),
             "leverage_bracket_max": self._bracket_max.get(symbol),
             "setup": signal,
@@ -1038,7 +1036,11 @@ class EngineRuntime:
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            logger.warning("Candle backfill failed for %s %s: %s", symbol, timeframe, exc)
+            # Timeouts stringify to "" (e.g. ConnectTimeout('')): name the type so the line says something.
+            logger.warning(
+                "Candle backfill failed for %s %s: %s: %s",
+                symbol, timeframe, type(exc).__name__, str(exc) or "no detail (usually a connect timeout)",
+            )
             # Retry sooner than after a success: only the 15m history is kept live over WS.
             self._backfilled_at[key] = time.monotonic() - 240
             return 0

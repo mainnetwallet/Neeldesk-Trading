@@ -95,3 +95,38 @@ async def test_chart_returns_none_when_rest_fails(runtime_settings):  # noqa: F8
 
     runtime.rest = BrokenRest()
     assert await runtime.chart_payload(symbol, "15m", 300) is None
+
+
+@pytest.mark.asyncio
+async def test_paper_meeting_context_does_not_advertise_live_gates(runtime_settings):  # noqa: F811
+    """The agents must not read 'live_allowed=false / preflight_valid=false' on a PAPER book.
+
+    Regression: the Head Trader cited those LIVE-only flags as a reason to vote NO_TRADE
+    on PAPER meetings, so a paper book with LIVE switched off could never trade.
+    """
+    runtime = await build_runtime(runtime_settings)
+    symbol = next(iter(runtime.filters))
+    runtime.loop.marks[symbol] = __import__("decimal").Decimal("100")
+    context = await runtime._build_context(symbol, {"symbol": symbol, "direction": "LONG"})
+    assert context is not None
+    assert context["book"] == "PAPER"
+    assert "live_allowed" not in context and "preflight_valid" not in context
+
+
+@pytest.mark.asyncio
+async def test_failed_backfill_logs_the_error_type_even_when_its_message_is_empty(
+    runtime_settings, caplog  # noqa: F811
+):
+    import httpx
+
+    runtime = await build_runtime(runtime_settings)
+    symbol = next(iter(runtime.filters))
+
+    class TimingOutRest:
+        async def get_klines(self, *a, **k):
+            raise httpx.ConnectTimeout("")
+
+    runtime.rest = TimingOutRest()
+    with caplog.at_level("WARNING", logger="neeldesk.engine.runtime"):
+        assert await runtime.chart_payload(symbol, "15m", 300) is None
+    assert any("ConnectTimeout" in record.getMessage() for record in caplog.records)
