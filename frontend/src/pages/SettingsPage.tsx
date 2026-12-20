@@ -155,7 +155,7 @@ export function SettingsPage() {
         title="Configuration"
         subtitle={settings ? `env ${settings.env} · ${Object.keys(settings.values).length} keys` : undefined}
         state={state}
-        errorText={error}
+        errorText={error ?? undefined}
         emptyText="No configuration values returned"
         onRetry={() => void loadSettings()}
         testId="panel-settings"

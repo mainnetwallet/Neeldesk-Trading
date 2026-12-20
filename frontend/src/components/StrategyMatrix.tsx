@@ -1,7 +1,7 @@
 import type { StrategyMatrixRow } from '../types';
-import { formatFixed, formatInt, signedClassNumber, signClass, signOf } from '../lib/decimal';
+import { formatFixed, formatInt, signClass, signOf } from '../lib/decimal';
 import { SETUP_META, SETUP_ORDER } from '../lib/theme';
-import { EmptyState, Panel, Sparkline, Tag } from './primitives';
+import { EmptyState, Panel, Sparkline, Tag, signedClassNumber } from './primitives';
 
 export interface StrategyMatrixProps {
   rows: StrategyMatrixRow[];

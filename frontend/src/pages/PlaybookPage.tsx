@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api, errorMessage } from '../api/client';
-import type { AgentScore, ChallengerRule, PlaybookResponse, PlaybookSetup, ReviewObservation, SetupId } from '../types';
-import { SAMPLE_SIZE_FLOOR, formatFixed, formatInt, formatPct, formatRatio } from '../lib/decimal';
+import type { AgentScore, ChallengerRule, PlaybookResponse, PlaybookSetup, ReviewObservation } from '../types';
+import { SAMPLE_SIZE_FLOOR, formatInt, formatPct, formatRatio } from '../lib/decimal';
 import { formatDateTime } from '../lib/time';
 import { Bar, EmptyState, ErrorState, LoadingState, Panel, Tag } from '../components/primitives';
 import { SETUP_META, SETUP_ORDER } from '../lib/theme';

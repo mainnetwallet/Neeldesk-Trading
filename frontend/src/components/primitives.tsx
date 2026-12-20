@@ -20,8 +20,12 @@ export interface PanelProps {
   className?: string;
   /** Explicit state: `loading`, `empty`, `error`, `ready`. */
   state?: LoadState;
-  errorText?: string;
+  /** Error text for the `error` state. */
+  errorText?: string | null;
+  /** Empty text for the `empty` state. */
   emptyText?: string;
+  /** Retry handler rendered inside the `error` state. */
+  onRetry?: () => void;
   /** Height of the body region; panels fill their grid cell by default. */
   bodyClassName?: string;
   /** Test id for e2e assertions. */
@@ -44,7 +48,8 @@ export function Panel({
   className = '',
   state = 'ready',
   errorText,
-  emptyText,
+  emptyText = 'No data',
+  onRetry,
   bodyClassName = '',
   testId,
   forceStale = false,
@@ -76,7 +81,17 @@ export function Panel({
           {aside}
         </div>
       </header>
-      <div className={`panel-body ${stale ? 'panel-stale' : ''} ${bodyClassName}`}>{children}</div>
+      <div className={`panel-body ${stale ? 'panel-stale' : ''} ${bodyClassName}`}>
+        {state === 'loading' ? (
+          <LoadingState />
+        ) : state === 'error' ? (
+          <ErrorState label={errorText ?? 'Request failed'} onRetry={onRetry} />
+        ) : state === 'empty' ? (
+          <EmptyState label={emptyText} />
+        ) : (
+          children
+        )}
+      </div>
       {/* Stale panels announce their age to screen readers too. */}
       {stale ? (
         <span className="sr-only" role="status">

@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AreaSeries, LineSeries, createChart, type IChartApi, type ISeriesApi } from 'lightweight-charts';
+import { AreaSeries, LineSeries, createChart, type IChartApi, type ISeriesApi, type UTCTimestamp } from 'lightweight-charts';
 import { api, errorMessage } from '../api/client';
 import type { PerfBucket, PerformanceResponse, PerfWindow } from '../types';
-import { SAMPLE_SIZE_FLOOR, formatFixed, formatInt, formatRatio, signedClassNumber } from '../lib/decimal';
-import { EmptyState, ErrorState, LoadingState, Metric, Panel, Sparkline, Tag } from '../components/primitives';
+import { SAMPLE_SIZE_FLOOR, formatFixed, formatInt, formatRatio } from '../lib/decimal';
+import { EmptyState, ErrorState, LoadingState, Metric, Panel, Sparkline, Tag, signedClassNumber } from '../components/primitives';
 
 type State = 'loading' | 'ready' | 'empty' | 'error';
 
@@ -388,7 +388,7 @@ function EquityChart({ data }: { data: PerformanceResponse }) {
     const secondary = points.filter((p) => p.book !== 'PAPER');
     const map = (arr: typeof points) =>
       arr
-        .map((p) => ({ time: Math.floor(Date.parse(p.ts) / 1000), value: Number(p.value) }))
+        .map((p) => ({ time: toUtc(Math.floor(Date.parse(p.ts) / 1000)), value: Number(p.value) }))
         .filter((p) => Number.isFinite(p.time) && Number.isFinite(p.value))
         .sort((a, b) => a.time - b.time);
     aiRef.current.setData(map(primary));
@@ -447,7 +447,7 @@ function DrawdownChart({ data }: { data: PerformanceResponse }) {
   useEffect(() => {
     if (!seriesRef.current || !chartRef.current) return;
     const points = data.series.drawdown
-      .map((p) => ({ time: Math.floor(Date.parse(p.ts) / 1000), value: p.value }))
+      .map((p) => ({ time: toUtc(Math.floor(Date.parse(p.ts) / 1000)), value: p.value }))
       .filter((p) => Number.isFinite(p.time) && Number.isFinite(p.value))
       .sort((a, b) => a.time - b.time);
     seriesRef.current.setData(points);
@@ -486,4 +486,9 @@ export function PerformanceMetricRow({ data }: { data: PerformanceResponse }) {
       <Metric label="expectancy">{first?.expectancy_r === null || !first?.sample_size_ok ? 'n/a' : `${formatRatio(first.expectancy_r, 2)}R`}</Metric>
     </div>
   );
+}
+
+/** Seconds → lightweight-charts `UTCTimestamp` (its `Time` is nominal, not `number`). */
+function toUtc(seconds: number): UTCTimestamp {
+  return seconds as UTCTimestamp;
 }

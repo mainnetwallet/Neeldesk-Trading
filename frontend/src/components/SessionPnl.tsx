@@ -1,8 +1,8 @@
 import { useEffect, useRef } from 'react';
-import { AreaSeries, LineSeries, createChart, type IChartApi, type ISeriesApi } from 'lightweight-charts';
+import { AreaSeries, LineSeries, createChart, type IChartApi, type ISeriesApi, type UTCTimestamp } from 'lightweight-charts';
 import type { Book, PerformanceResponse } from '../types';
-import { SAMPLE_SIZE_FLOOR, formatFixed, formatInt, formatR, formatRatio, signedClassNumber } from '../lib/decimal';
-import { Panel, Tag } from './primitives';
+import { SAMPLE_SIZE_FLOOR, formatFixed, formatInt, formatR, formatRatio } from '../lib/decimal';
+import { Panel, Tag, signedClassNumber } from './primitives';
 
 export interface SessionPnlProps {
   /** Big plain number: session/day PnL for the active book. */
@@ -115,7 +115,7 @@ export function SessionPnl({
 
     // The intraday curve for the active book; other books are overlaid as a dashed line.
     const ownPoints = equityCurve
-      .map((p) => ({ time: Math.floor(Date.parse(p.ts) / 1000), value: Number(p.value) }))
+      .map((p) => ({ time: toUtc(Math.floor(Date.parse(p.ts) / 1000)), value: Number(p.value) }))
       .filter((p) => Number.isFinite(p.time) && Number.isFinite(p.value))
       .sort((a, b) => a.time - b.time);
     area.setData(ownPoints);
@@ -123,7 +123,7 @@ export function SessionPnl({
     const series = perf?.series.equity ?? [];
     const other = series
       .filter((p) => p.book !== book)
-      .map((p) => ({ time: Math.floor(Date.parse(p.ts) / 1000), value: Number(p.value) }))
+      .map((p) => ({ time: toUtc(Math.floor(Date.parse(p.ts) / 1000)), value: Number(p.value) }))
       .filter((p) => Number.isFinite(p.time) && Number.isFinite(p.value))
       .sort((a, b) => a.time - b.time);
     line?.setData(other);
@@ -263,4 +263,9 @@ function SessionStat({
       </span>
     </div>
   );
+}
+
+/** Seconds → lightweight-charts `UTCTimestamp` (its `Time` is nominal, not `number`). */
+function toUtc(seconds: number): UTCTimestamp {
+  return seconds as UTCTimestamp;
 }

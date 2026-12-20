@@ -36,11 +36,15 @@ interface Resource<T> {
   error: string | null;
 }
 
-function resource<T>(state: State, data: T | null, error: string | null = null): Resource<T> {
+function resourceLiteral<T>(state: State, data: T | null, error: string | null = null): {
+  state: State;
+  data: T | null;
+  error: string | null;
+} {
   return { state, data, error };
 }
 
-const PENDING = <T,>(): Resource<T> => resource<T>('loading', null);
+const PENDING = <T,>(): Resource<T> => ({ state: 'loading', data: null, error: null });
 
 export interface DeskPageProps {
   activeBook: Book;
@@ -64,15 +68,15 @@ export function DeskPage({ activeBook, socketStatus }: DeskPageProps) {
   const [timeframe, setTimeframe] = useState('15m');
   const [positionsFilter, setPositionsFilter] = useState<Book | 'ALL'>('ALL');
 
-  const [strip, setStrip] = useState<Resource<MarketStripResponse>>(PENDING);
-  const [chart, setChart] = useState<Resource<ChartResponse>>(PENDING);
-  const [depth, setDepth] = useState<Resource<DepthResponse>>(PENDING);
-  const [tape, setTape] = useState<Resource<TapeResponse>>(PENDING);
-  const [matrix, setMatrix] = useState<Resource<StrategyMatrixRow[]>>(PENDING);
-  const [fills, setFills] = useState<Resource<FillRow[]>>(PENDING);
-  const [execution, setExecution] = useState<Resource<ExecutionEvent[]>>(PENDING);
-  const [positions, setPositions] = useState<Resource<PositionsResponse>>(PENDING);
-  const [perf, setPerf] = useState<Resource<PerformanceResponse>>(PENDING);
+  const [strip, setStrip] = useState<Resource<MarketStripResponse>>(() => PENDING<MarketStripResponse>());
+  const [chart, setChart] = useState<Resource<ChartResponse>>(() => PENDING<ChartResponse>());
+  const [depth, setDepth] = useState<Resource<DepthResponse>>(() => PENDING<DepthResponse>());
+  const [tape, setTape] = useState<Resource<TapeResponse>>(() => PENDING<TapeResponse>());
+  const [matrix, setMatrix] = useState<Resource<StrategyMatrixRow[]>>(() => PENDING<StrategyMatrixRow[]>());
+  const [fills, setFills] = useState<Resource<FillRow[]>>(() => PENDING<FillRow[]>());
+  const [execution, setExecution] = useState<Resource<ExecutionEvent[]>>(() => PENDING<ExecutionEvent[]>());
+  const [positions, setPositions] = useState<Resource<PositionsResponse>>(() => PENDING<PositionsResponse>());
+  const [perf, setPerf] = useState<Resource<PerformanceResponse>>(() => PENDING<PerformanceResponse>());
 
   const [selectedPosition, setSelectedPosition] = useState<PositionRow | null>(null);
   const [liveRegime, setLiveRegime] = useState<Regime | null>(null);
@@ -89,46 +93,46 @@ export function DeskPage({ activeBook, socketStatus }: DeskPageProps) {
   const loadStrip = useCallback(async (signal?: AbortSignal) => {
     try {
       const data = await api.marketStrip(signal);
-      setStrip(resource(data.items.length === 0 ? 'empty' : 'ready', data));
+      setStrip(() => resourceLiteral(data.items.length === 0 ? 'empty' : 'ready', data));
     } catch (e) {
-      if (!signal?.aborted) setStrip(resource('error', null, errorMessage(e)));
+      if (!signal?.aborted) setStrip(() => resourceLiteral('error', null, errorMessage(e)));
     }
   }, []);
 
   const loadMatrix = useCallback(async (signal?: AbortSignal) => {
     try {
       const data = await api.strategyMatrix(signal);
-      setMatrix(resource(data.rows.length === 0 ? 'empty' : 'ready', data.rows));
+      setMatrix(() => resourceLiteral(data.rows.length === 0 ? 'empty' : 'ready', data.rows));
     } catch (e) {
-      if (!signal?.aborted) setMatrix(resource('error', null, errorMessage(e)));
+      if (!signal?.aborted) setMatrix(() => resourceLiteral('error', null, errorMessage(e)));
     }
   }, []);
 
   const loadExecution = useCallback(async (signal?: AbortSignal) => {
     try {
       const data = await api.executionFeed(60, signal);
-      setExecution(resource(data.events.length === 0 ? 'empty' : 'ready', data.events));
+      setExecution(() => resourceLiteral(data.events.length === 0 ? 'empty' : 'ready', data.events));
       setExecNewestAt(data.events[0]?.ts ? Date.parse(data.events[0].ts) : null);
     } catch (e) {
-      if (!signal?.aborted) setExecution(resource('error', null, errorMessage(e)));
+      if (!signal?.aborted) setExecution(() => resourceLiteral('error', null, errorMessage(e)));
     }
   }, []);
 
   const loadPositions = useCallback(async (signal?: AbortSignal) => {
     try {
       const data = await api.positions('ALL', true, signal);
-      setPositions(resource(data.positions.length === 0 ? 'empty' : 'ready', data));
+      setPositions(() => resourceLiteral(data.positions.length === 0 ? 'empty' : 'ready', data));
     } catch (e) {
-      if (!signal?.aborted) setPositions(resource('error', null, errorMessage(e)));
+      if (!signal?.aborted) setPositions(() => resourceLiteral('error', null, errorMessage(e)));
     }
   }, []);
 
   const loadFills = useCallback(async (signal?: AbortSignal) => {
     try {
       const data = await api.fills(undefined, 24, signal);
-      setFills(resource(data.fills.length === 0 ? 'empty' : 'ready', data.fills));
+      setFills(() => resourceLiteral(data.fills.length === 0 ? 'empty' : 'ready', data.fills));
     } catch (e) {
-      if (!signal?.aborted) setFills(resource('error', null, errorMessage(e)));
+      if (!signal?.aborted) setFills(() => resourceLiteral('error', null, errorMessage(e)));
     }
   }, []);
 
@@ -136,38 +140,38 @@ export function DeskPage({ activeBook, socketStatus }: DeskPageProps) {
     try {
       const data = await api.performance('today', signal);
       const empty = data.books.length === 0 && data.series.equity.length === 0;
-      setPerf(resource(empty ? 'empty' : 'ready', data));
+      setPerf(() => resourceLiteral(empty ? 'empty' : 'ready', data));
     } catch (e) {
-      if (!signal?.aborted) setPerf(resource('error', null, errorMessage(e)));
+      if (!signal?.aborted) setPerf(() => resourceLiteral('error', null, errorMessage(e)));
     }
   }, []);
 
   const loadChart = useCallback(async (sym: string, tf: string, signal?: AbortSignal) => {
-    setChart((prev) => resource<ChartResponse>('loading', prev.data));
+    setChart((prev) => ({ state: 'loading', data: prev.data, error: null }));
     try {
       const data = await api.chart(sym, tf, 300, signal);
-      setChart(resource(data.candles.length === 0 ? 'empty' : 'ready', data));
+      setChart(() => resourceLiteral(data.candles.length === 0 ? 'empty' : 'ready', data));
       setLiveRegime(data.regime);
     } catch (e) {
-      if (!signal?.aborted) setChart(resource('error', null, errorMessage(e)));
+      if (!signal?.aborted) setChart(() => resourceLiteral('error', null, errorMessage(e)));
     }
   }, []);
 
   const loadDepth = useCallback(async (sym: string, signal?: AbortSignal) => {
     try {
       const data = await api.depth(sym, 20, signal);
-      setDepth(resource(data.bids.length === 0 && data.asks.length === 0 ? 'empty' : 'ready', data));
+      setDepth(() => resourceLiteral(data.bids.length === 0 && data.asks.length === 0 ? 'empty' : 'ready', data));
     } catch (e) {
-      if (!signal?.aborted) setDepth(resource('error', null, errorMessage(e)));
+      if (!signal?.aborted) setDepth(() => resourceLiteral('error', null, errorMessage(e)));
     }
   }, []);
 
   const loadTape = useCallback(async (sym: string, signal?: AbortSignal) => {
     try {
       const data = await api.tape(sym, 60, signal);
-      setTape(resource(data.prints.length === 0 ? 'empty' : 'ready', data));
+      setTape(() => resourceLiteral(data.prints.length === 0 ? 'empty' : 'ready', data));
     } catch (e) {
-      if (!signal?.aborted) setTape(resource('error', null, errorMessage(e)));
+      if (!signal?.aborted) setTape(() => resourceLiteral('error', null, errorMessage(e)));
     }
   }, []);
 
@@ -195,13 +199,13 @@ export function DeskPage({ activeBook, socketStatus }: DeskPageProps) {
   useLiveChannel(`depth:${symbol}`, (frame) => {
     if (frame.type !== 'depth') return;
     const data = frame.data;
-    setDepth(resource(data.bids.length === 0 && data.asks.length === 0 ? 'empty' : 'ready', data));
+    setDepth(() => resourceLiteral(data.bids.length === 0 && data.asks.length === 0 ? 'empty' : 'ready', data));
   });
 
   useLiveChannel(`tape:${symbol}`, (frame) => {
     if (frame.type !== 'tape') return;
     const data = frame.data;
-    setTape(resource(data.prints.length === 0 ? 'empty' : 'ready', data));
+    setTape(() => resourceLiteral(data.prints.length === 0 ? 'empty' : 'ready', data));
   });
 
   useLiveChannel(`chart:${symbol}:${timeframe}`, (frame) => {
@@ -228,23 +232,25 @@ export function DeskPage({ activeBook, socketStatus }: DeskPageProps) {
 
   useEffect(() => {
     if (!store.execution.length) return;
-    setExecution(resource('ready', store.execution));
+    setExecution(() => resourceLiteral('ready', store.execution));
     setExecNewestAt(store.execution[0]?.ts ? Date.parse(store.execution[0].ts) : null);
   }, [store.execution]);
 
   useEffect(() => {
-    if (!store.positions) return;
-    setPositions(resource(store.positions.positions.length === 0 ? 'empty' : 'ready', store.positions));
+    const live = store.positions;
+    if (!live) return;
+    setPositions(() => resourceLiteral(live.positions.length === 0 ? 'empty' : 'ready', live));
   }, [store.positions]);
 
   useEffect(() => {
     if (!store.fills.length) return;
-    setFills(resource('ready', store.fills));
+    setFills(() => resourceLiteral('ready', store.fills));
   }, [store.fills]);
 
   useEffect(() => {
-    if (!store.strip) return;
-    setStrip(resource(store.strip.items.length === 0 ? 'empty' : 'ready', store.strip));
+    const live = store.strip;
+    if (!live) return;
+    setStrip(() => resourceLiteral(live.items.length === 0 ? 'empty' : 'ready', live));
   }, [store.strip]);
 
   // Keep the shared store in sync so other pages and the shell reuse the same payload.

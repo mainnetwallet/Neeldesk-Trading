@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
 import type { BookState, FeedName, StatusResponse } from '../types';
-import { formatFixed, formatPct, signedClassNumber } from '../lib/decimal';
+import { formatFixed, formatPct } from '../lib/decimal';
 import { formatAge, formatClock, getDisplayTz, tzAbbrev } from '../lib/time';
-import { StatusDot, Tag } from './primitives';
+import { StatusDot, Tag, signedClassNumber } from './primitives';
 
 const FEEDS: FeedName[] = ['public', 'market', 'private', 'rest'];
 

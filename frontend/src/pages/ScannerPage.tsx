@@ -82,7 +82,7 @@ export function ScannerPage() {
         title="Scanner universe"
         subtitle={data ? `${data.universe_size} symbols scanned · as of ${data.as_of}` : undefined}
         state={state}
-        errorText={error}
+        errorText={error ?? undefined}
         emptyText="No symbols passed the universe filters"
         onRetry={() => void load()}
         testId="panel-scanner"

@@ -291,18 +291,13 @@ export class LiveClient {
       const refs = this.channelRefs.get(channel) ?? 0;
       if (refs <= 1) {
         this.channelRefs.delete(channel);
-        if (this.status === 'open' && this.listenerCountFor(channel) === 0) {
+        if (this.status === 'open') {
           this.send({ type: 'unsubscribe', channels: [channel] });
         }
       } else {
         this.channelRefs.set(channel, refs - 1);
       }
     };
-  }
-
-  private listenerCountFor(_channel: string): boolean {
-    // Refcount only: once removed from channelRefs the channel is no longer wanted.
-    return this.channelRefs.has(_channel);
   }
 
   onFrame(handler: FrameHandler): () => void {

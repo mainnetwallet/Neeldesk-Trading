@@ -202,7 +202,7 @@ export function BacktestPage() {
           title="Runs"
           subtitle={`${runs.length} runs`}
           state={state}
-          errorText={error}
+          errorText={error ?? undefined}
           emptyText="No backtest runs yet"
           onRetry={() => void loadRuns()}
           testId="panel-backtest-runs"

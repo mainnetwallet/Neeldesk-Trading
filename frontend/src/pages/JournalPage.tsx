@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api, errorMessage } from '../api/client';
 import type { Book, JournalTrade } from '../types';
-import { formatFixed, formatInt, formatRatio, signedClassNumber } from '../lib/decimal';
+import { formatFixed, formatInt, formatRatio } from '../lib/decimal';
 import { formatDateTime } from '../lib/time';
-import { EmptyState, ErrorState, LoadingState, Panel, SideTag, Tag } from '../components/primitives';
+import { EmptyState, ErrorState, LoadingState, Panel, SideTag, Tag, signedClassNumber } from '../components/primitives';
 import { SETUP_META } from '../lib/theme';
 
 type State = 'loading' | 'ready' | 'empty' | 'error';
@@ -61,7 +61,7 @@ export function JournalPage() {
         title="Trade journal"
         subtitle={`${rows.length} closed trades${bookFilter === 'ALL' ? '' : ` · ${bookFilter}`}`}
         state={state}
-        errorText={error}
+        errorText={error ?? undefined}
         emptyText="No closed trades yet"
         onRetry={() => void load()}
         testId="panel-journal"

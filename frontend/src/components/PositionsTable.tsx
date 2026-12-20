@@ -1,7 +1,7 @@
 import type { Book, FillRow, PositionRow, PositionsResponse } from '../types';
-import { formatFixed, formatMoney, formatPct, formatPrice, formatQty, signedClassNumber } from '../lib/decimal';
+import { formatFixed, formatMoney, formatPct, formatPrice, formatQty } from '../lib/decimal';
 import { formatClock } from '../lib/time';
-import { Bar, BookTag, EmptyState, Panel, SideTag, Tag } from './primitives';
+import { Bar, BookTag, EmptyState, Panel, SideTag, Tag, signedClassNumber } from './primitives';
 
 export interface PositionsTableProps {
   data: PositionsResponse | null;

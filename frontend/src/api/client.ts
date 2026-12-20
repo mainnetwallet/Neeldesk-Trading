@@ -17,6 +17,7 @@
 
 import type {
   AlertsResponse,
+  ApiErrorBody,
   AlgoOrdersResponse,
   BacktestRun,
   BacktestRunPostResponse,

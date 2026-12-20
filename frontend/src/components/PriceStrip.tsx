@@ -1,7 +1,7 @@
 import type { DataQuality, StripItem } from '../types';
-import { formatFixed, formatMoney, formatPct, formatPrice, signedClassNumber } from '../lib/decimal';
+import { formatFixed, formatMoney, formatPct, formatPrice } from '../lib/decimal';
 import { formatAge, qualityAge } from '../lib/time';
-import { Panel } from './primitives';
+import { Panel, signedClassNumber } from './primitives';
 
 export interface PriceStripProps {
   items: StripItem[];

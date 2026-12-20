@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import type { LiveGateResponse, PaperEvidence } from '../types';
 import { SAMPLE_SIZE_FLOOR, formatFixed, formatInt, formatR, formatRatio } from '../lib/decimal';
-import { Modal, Tag } from './primitives';
+import { Modal } from './Modal';
+import { Tag } from './primitives';
 
 /* ------------------------------------------------------------------ */
 /* Login                                                               */
