@@ -1,0 +1,209 @@
+# =============================================================================
+# NEELDESK — Caddy reverse proxy (HTTPS) example
+# =============================================================================
+#
+# Caddy is used because it obtains and renews TLS certificates from Let's
+# Encrypt automatically, with no cron job and no manual PEM files. It configures
+# identically on Linux and Windows.
+#
+# WHY PLAIN HTTP IS NEVER ALLOWED OVER THE INTERNET
+# -------------------------------------------------
+# NEELDESK's dashboard carries a session cookie, LIVE enable/disable controls and
+# the kill switch. Over plain HTTP anyone on the path can read the session cookie,
+# inject responses, or trigger the kill switch. The login password would also
+# cross the wire in cleartext. NEELDESK therefore binds to 127.0.0.1 only and this
+# proxy terminates TLS in front of it. Never publish port 8420 directly, and never
+# put `http://` in front of a public hostname.
+#
+# -----------------------------------------------------------------------------
+# 1. Prerequisites
+# -----------------------------------------------------------------------------
+#   * A DNS A/AAAA record pointing your domain at the server (e.g.
+#     desk.example.com -> 203.0.113.10). TLS issuance fails without it.
+#   * Ports 80 and 443 reachable from the internet (port 80 is used for the
+#     ACME HTTP-01 challenge and for the HTTPS redirect).
+#   * NEELDESK reachable on 127.0.0.1:8420:
+#         DASHBOARD_HOST=127.0.0.1
+#         DASHBOARD_PORT=8420
+#     Run `neeldesk start` and confirm `curl http://127.0.0.1:8420/api/health`.
+#
+# -----------------------------------------------------------------------------
+# 2. Install Caddy
+# -----------------------------------------------------------------------------
+#   Ubuntu/Debian:
+#       sudo apt-get install -y debian-keyring debian-archive-keyring apt-transport-https curl
+#       curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' \
+#         | sudo gpg --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
+#       curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' \
+#         | sudo tee /etc/apt/sources.list.d/caddy-stable.list
+#       sudo apt-get update && sudo apt-get install -y caddy
+#
+#   Windows (elevated PowerShell):
+#       winget install --id CaddyServer.Caddy -e --source winget
+#
+# -----------------------------------------------------------------------------
+# 3. Use this file
+# -----------------------------------------------------------------------------
+#   Linux:
+#       sudo cp deploy/Caddyfile.example /etc/caddy/Caddyfile
+#       sudo nano /etc/caddy/Caddyfile        # set your domain and email
+#       sudo caddy validate --config /etc/caddy/Caddyfile
+#       sudo systemctl reload caddy
+#
+#   Windows (run in a directory containing Caddyfile):
+#       copy deploy\Caddyfile.example Caddyfile
+#       notepad Caddyfile                     # set your domain and email
+#       caddy validate --config Caddyfile
+#       caddy run --config Caddyfile          # or install it as a service:
+#       caddy start --config Caddyfile
+#
+# -----------------------------------------------------------------------------
+# 4. Replace every CHANGE_ME before running this file
+# -----------------------------------------------------------------------------
+#   desk.example.com      your real hostname
+#   admin@example.com     a real email address (Let's Encrypt expiry notices)
+# =============================================================================
+
+{
+	# CHANGE_ME: your email — Let's Encrypt uses it for expiry warnings.
+	email admin@example.com
+
+	# Keep the admin API on loopback only.
+	admin 127.0.0.1:2019
+
+	# Uncomment to use Let's Encrypt's staging endpoint while testing DNS setup.
+	# Staging certs are not trusted by browsers, so revert before going live.
+	# acme_ca https://acme-staging-v02.api.letsencrypt.org/directory
+}
+
+# CHANGE_ME: your real hostname. Caddy obtains a certificate for it on first run.
+desk.example.com {
+
+	# ---------------------------------------------------------------------
+	# Security headers (applied to every response, including errors)
+	# ---------------------------------------------------------------------
+	header {
+		# Force HTTPS for a year, including subdomains. Only enable includeSubDomains
+		# once EVERY subdomain of this domain serves HTTPS.
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		# Stop browsers from MIME-sniffing a response into a different type.
+		X-Content-Type-Options "nosniff"
+		# Refuse framing entirely: this app is never embedded elsewhere.
+		X-Frame-Options "DENY"
+		# Do not leak full URLs (which can contain plan ids) to third parties.
+		Referrer-Policy "strict-origin-when-cross-origin"
+		# Disable powerful browser features NEELDESK does not use.
+		Permissions-Policy "geolocation=(), microphone=(), camera=(), payment=()"
+		# Limit legacy XSS filters; the CSP below is the real control.
+		X-XSS-Protection "1; mode=block"
+		# The dashboard is a self-contained SPA served by the same origin.
+		Content-Security-Policy "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self' ws: wss:; font-src 'self' data:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+		# Never advertise the server implementation.
+		-Server
+	}
+
+	# ---------------------------------------------------------------------
+	# Optional HTTP Basic auth (defence in depth in front of the app login)
+	# ---------------------------------------------------------------------
+	# NEELDESK has its own session auth. Basic auth adds a second gate so an
+	# unauthenticated scanner cannot even reach /api/health or the login form.
+	# Generate a hash and paste it below:
+	#     caddy hash-password --plaintext 'your-long-password'
+	# Then uncomment:
+	# basic_auth {
+	# 	admin $2a$14$CHANGE_ME_REPLACE_WITH_CADDY_HASH_PASSWORD_OUTPUT
+	# }
+
+	# ---------------------------------------------------------------------
+	# WebSocket: /ws/live must NOT be buffered and must keep its upgrade
+	# ---------------------------------------------------------------------
+	# Caddy forwards Connection/Upgrade automatically for HTTP/1.1, but setting
+	# the upstream flush interval keeps the live frames flowing immediately.
+	@websockets {
+		path /ws/*
+	}
+	reverse_proxy @websockets 127.0.0.1:8420 {
+		# Push each frame to the client without buffering.
+		flush_interval -1
+		header_up X-Forwarded-Proto {scheme}
+		header_up X-Real-IP {remote_host}
+	}
+
+	# ---------------------------------------------------------------------
+	# Everything else: the dashboard and the REST API
+	# ---------------------------------------------------------------------
+	reverse_proxy 127.0.0.1:8420 {
+		header_up X-Forwarded-Proto {scheme}
+		header_up X-Real-IP {remote_host}
+		header_up X-Forwarded-Host {host}
+		# Respect the app's own timeouts for long backtest requests.
+		transport http {
+			read_timeout 300s
+			write_timeout 300s
+		}
+	}
+
+	# ---------------------------------------------------------------------
+	# Logging (access + errors) — useful for detecting brute-force attempts
+	# ---------------------------------------------------------------------
+	log {
+		output file /var/log/caddy/neeldesk-access.log {
+			roll_size 50MiB
+			roll_keep 10
+		}
+		level INFO
+		# Log client IPs so a rate-limited login can be traced. Remove if your
+		# jurisdiction treats IP addresses as personal data you must not retain.
+		format console
+	}
+
+	# ---------------------------------------------------------------------
+	# Optional: rate-limit the login endpoint to blunt brute force.
+	# Caddy's rate limiting lives in a plugin, not core:
+	#     xcaddy build --with github.com/mholt/caddy-ratelimit
+	# rate_limit {
+	# 	zone login {
+	# 		key {remote_host}
+	# 		events 10
+	# 		window 1m
+	# 	}
+	# 	match {
+	# 		path /api/auth/login
+	# 	}
+	# }
+	# ---------------------------------------------------------------------
+
+	# Serve a plain health probe without touching the app (handy for uptime
+	# monitors that must not create a session).
+	handle /healthz {
+		respond "ok" 200
+	}
+}
+
+# -----------------------------------------------------------------------------
+# Optional: localhost-only access for SSH tunnelling (no public exposure)
+# -----------------------------------------------------------------------------
+# If you do not want to expose the dashboard at all, skip the site block above
+# and simply tunnel from your workstation instead:
+#
+#     ssh -N -L 8420:127.0.0.1:8420 user@your-server
+#
+# then browse http://127.0.0.1:8420 locally. That path is loopback-only and
+# needs no Caddy at all; it is the safest option for a single operator.
+# -----------------------------------------------------------------------------
+
+# -----------------------------------------------------------------------------
+# Windows note
+# -----------------------------------------------------------------------------
+# Caddy on Windows uses the same Caddyfile. Two differences:
+#   * Data lives under %LOCALAPPDATA%\caddy (Windows) instead of /var/lib/caddy;
+#     certificates persist there and must not be deleted.
+#   * Use forward or escaped-backslash paths in the log block, e.g.
+#         output file "C:/caddy/neeldesk-access.log"
+#   * For automatic startup, install the Windows service:
+#         caddy start --config Caddyfile
+#     or register the official Task Scheduler entry from the Caddy distribution.
+# Running Caddy as a non-admin service account is sufficient: it only needs to
+# bind 80/443 (which Windows grants via URL ACLs during `caddy start` if elevated)
+# and write its log/data directories.
+# -----------------------------------------------------------------------------

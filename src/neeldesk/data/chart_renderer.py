@@ -810,8 +810,18 @@ def _layout(width: int, height: int) -> _Layout:
     )
 
 
-def _price_format(value: Decimal) -> str:
-    """Compact price label: 2 decimals above 100, more precision below 1."""
+def _price_format(value: Decimal | int | float | str) -> str:
+    """Compact price label: 2 decimals above 100, more precision below 1.
+
+    Accepts any numeric input and coerces through :func:`neeldesk.money.to_decimal`
+    so that a caller passing a plain ``int`` or a string price cannot crash the
+    renderer.  Prices reach this function from plans, overlays and markers, and a
+    rendering failure must never take down the engine that is drawing a chart for
+    a live position.
+    """
+    from neeldesk.money import to_decimal
+
+    value = to_decimal(value)
     magnitude = abs(value)
     if magnitude >= Decimal("1000"):
         return format(value.quantize(Decimal("0.1")), "f")
@@ -1026,6 +1036,12 @@ def render_chart(
         return int(layout.plot_x0 + (index + 0.5) * slot)
 
     def y_for(price: Decimal) -> int:
+        # Defensive coercion: a caller may hand us a plain int, float or string
+        # price (a plan built by hand, a marker from JSON).  Rendering must not
+        # fail on that, so every price funnels through to_decimal here.
+        from neeldesk.money import to_decimal
+
+        price = to_decimal(price)
         ratio = (price_max - price) / price_span
         return int(layout.price_y0 + ratio * (layout.price_y1 - layout.price_y0))
 
@@ -1065,6 +1081,15 @@ def render_chart(
 
     # -- shaded entry zone (under the candles) -----------------------------
     if resolved_plan is not None and resolved_plan.entry_zone is not None:
+        # Coerce once, here, so every later use is guaranteed Decimal.
+        from neeldesk.money import to_decimal as _td
+
+        resolved_plan.entry_zone = (
+            _td(resolved_plan.entry_zone[0]),
+            _td(resolved_plan.entry_zone[1]),
+        )
+        if resolved_plan.stop_loss is not None:
+            resolved_plan.stop_loss = _td(resolved_plan.stop_loss)
         low, high = resolved_plan.entry_zone
         y_top = y_for(max(low, high))
         y_bottom = y_for(min(low, high))

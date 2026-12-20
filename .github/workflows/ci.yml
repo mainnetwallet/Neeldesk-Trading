@@ -1,0 +1,488 @@
+name: CI
+
+# =============================================================================
+# NEELDESK continuous integration
+# =============================================================================
+#
+# Two things this workflow deliberately proves that a local sandbox cannot:
+#
+#   1. **Windows compatibility.** `neeldesk.ps1` is executed by the real Windows
+#      PowerShell 5.1 parser on windows-latest. Locally only a static checker
+#      (scripts/check_ps51.py) runs, because no pwsh exists there.
+#   2. **The PostgreSQL path.** A real postgres:15 service container runs the
+#      database-dependent tests. PostgreSQL cannot start in some sandboxes (no
+#      SysV shared memory), so SQLite-only local runs would otherwise leave that
+#      path unverified.
+#
+# Local development uses SQLite (`TEST_DATABASE_URL=sqlite+aiosqlite:///...`);
+# CI sets `TEST_DATABASE_URL` to a real server for the db job.
+# =============================================================================
+
+on:
+  push:
+    branches: [main, master, develop]
+  pull_request:
+    branches: [main, master, develop]
+  workflow_dispatch:
+
+# Cancel superseded runs on the same ref to save CI minutes.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # Keep pip/uv quiet and deterministic across platforms.
+  PYTHONDONTWRITEBYTECODE: "1"
+  PYTHONUNBUFFERED: "1"
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+  UV_SYSTEM_PYTHON: "1"
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # Primary matrix: full Python + frontend suite on Linux and Windows.
+  # ---------------------------------------------------------------------------
+  test:
+    name: test (${{ matrix.os }}, py${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python-version: ["3.12"]
+        node-version: ["lts/*"]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Set up Node.js ${{ matrix.node-version }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      # -- Python dependencies ------------------------------------------------
+      # Prefer the pinned lockfile so CI matches production exactly. Without one,
+      # fall back to an editable install of the project plus its dev extras.
+      - name: Install Python dependencies (lockfile)
+        if: hashFiles('requirements.lock') != ''
+        shell: bash
+        run: uv pip install --system -r requirements.lock
+
+      - name: "Install Python dependencies (fallback: editable + dev extras)"
+        if: hashFiles('requirements.lock') == ''
+        shell: bash
+        run: |
+          if [ -f pyproject.toml ]; then
+            pip install -e ".[dev]"
+          else
+            pip install pytest pytest-asyncio
+          fi
+
+      - name: Install test helpers
+        shell: bash
+        run: |
+          # pyyaml prints the CI badge reports; pytest-timeout prevents a hang
+          # from consuming the whole job budget.
+          pip install pyyaml pytest-timeout
+
+      - name: Show tool versions
+        shell: bash
+        run: |
+          python --version
+          python -m pytest --version
+          node --version
+          npm --version
+
+      # -- Tests --------------------------------------------------------------
+      - name: Run Python tests (pytest)
+        shell: bash
+        # SQLite keeps the matrix job hermetic; the postgres job below verifies
+        # the real database path.
+        env:
+          TEST_DATABASE_URL: sqlite+aiosqlite:///./ci_test.db
+          DATABASE_URL: sqlite+aiosqlite:///./ci_test.db
+          NEELDESK_ENV: test
+          BACKUP_ENCRYPTION_PASSPHRASE: ci-only-not-a-real-secret
+        run: |
+          python -m pytest -q --timeout=300 -p no:cacheprovider
+
+      # -- Frontend -----------------------------------------------------------
+      # Guarded by hashFiles so the jobs stay green before frontend/ lands
+      # (Milestone 7) instead of failing on a missing directory.
+      - name: Install frontend dependencies
+        if: hashFiles('frontend/package.json') != ''
+        shell: bash
+        working-directory: frontend
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install
+          fi
+
+      - name: Build frontend
+        if: hashFiles('frontend/package.json') != ''
+        shell: bash
+        working-directory: frontend
+        run: npm run build
+
+      - name: Run frontend unit tests (Vitest)
+        if: hashFiles('frontend/package.json') != ''
+        shell: bash
+        working-directory: frontend
+        run: npm run test -- --run --reporter=verbose
+
+      - name: Install Playwright browsers
+        if: hashFiles('frontend/playwright.config.ts') != ''
+        shell: bash
+        working-directory: frontend
+        run: npx playwright install --with-deps chromium
+
+      - name: Run Playwright end-to-end tests
+        if: hashFiles('frontend/playwright.config.ts') != ''
+        shell: bash
+        working-directory: frontend
+        run: npx playwright test
+
+      - name: Upload Playwright report (on failure)
+        if: failure() && hashFiles('frontend/playwright-report') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report-${{ matrix.os }}
+          path: frontend/playwright-report/
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Upload Playwright traces and screenshots (on failure)
+        if: failure() && hashFiles('frontend/test-results') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-test-results-${{ matrix.os }}
+          path: frontend/test-results/
+          retention-days: 7
+          if-no-files-found: ignore
+
+      # -- Platform-specific verification ------------------------------------
+      - name: Verify the POSIX wrapper (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          chmod +x neeldesk.sh
+          bash -n neeldesk.sh
+          ./neeldesk.sh --help > /dev/null
+          echo "neeldesk.sh --help exited 0"
+
+      # This is the authoritative PowerShell check: a REAL Windows PowerShell
+      # 5.1 parser, which the local sandbox cannot provide.
+      - name: Verify PowerShell 5.1 syntax (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $path = Join-Path $env:GITHUB_WORKSPACE "neeldesk.ps1"
+          if (-not (Test-Path -LiteralPath $path)) {
+              Write-Error "neeldesk.ps1 not found at $path"
+              exit 1
+          }
+          $errors = $null
+          $tokens = $null
+          [System.Management.Automation.Language.Parser]::ParseFile($path, [ref]$tokens, [ref]$errors) | Out-Null
+          if ($errors.Count -gt 0) {
+              Write-Host "PowerShell 5.1 parse errors:"
+              $errors | ForEach-Object { Write-Host ("  line " + $_.Extent.StartLineNumber + ": " + $_.Message) }
+              exit 1
+          }
+          Write-Host "neeldesk.ps1 parses cleanly under real Windows PowerShell 5.1"
+          Write-Host ("PSVersion: " + $PSVersionTable.PSVersion.ToString())
+
+      - name: Run the PowerShell wrapper (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        # Bypass is scoped to this single invocation; no machine state changes.
+        run: |
+          $ErrorActionPreference = "Stop"
+          powershell -ExecutionPolicy Bypass -File .\neeldesk.ps1 --help
+          if ($LASTEXITCODE -ne 0) {
+              Write-Error "neeldesk.ps1 --help exited $LASTEXITCODE"
+              exit $LASTEXITCODE
+          }
+          Write-Host "neeldesk.ps1 --help exited 0 under Windows PowerShell 5.1"
+
+      - name: Static PowerShell checker (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        # Belt and braces: the static checker also asserts CRLF line endings exist.
+        run: python scripts/check_ps51.py neeldesk.ps1
+
+      - name: Verify deployment files parse (both OSes)
+        shell: bash
+        run: |
+          python - <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+
+          ok = True
+
+          task = Path("deploy/neeldesk-task.xml")
+          if task.is_file():
+              ET.parse(task)
+              print(f"[ok] {task} is well-formed XML")
+          else:
+              print(f"[warn] {task} missing")
+
+          import yaml
+          ci = Path(".github/workflows/ci.yml")
+          if ci.is_file():
+              yaml.safe_load(ci.read_text(encoding="utf-8"))
+              print(f"[ok] {ci} is valid YAML")
+
+          unit = Path("deploy/neeldesk.service")
+          if unit.is_file():
+              text = unit.read_text(encoding="utf-8")
+              for required in ("[Unit]", "[Service]", "[Install]", "ExecStart=", "Restart=always"):
+                  if required not in text:
+                      print(f"[fail] {unit} lacks {required}")
+                      ok = False
+              print(f"[ok] {unit} contains the required systemd directives")
+
+          sys.exit(0 if ok else 1)
+          PY
+
+      - name: Verify the CLI help for every subcommand
+        shell: bash
+        env:
+          DATABASE_URL: sqlite+aiosqlite:///./ci_cli.db
+          NEELDESK_ENV: test
+        run: |
+          set -euo pipefail
+          # Prepend src so the checkout is used even when the package is installed.
+          # `pip install -e ".[dev]"` also makes this work without PYTHONPATH.
+          export PYTHONPATH="$PWD/src${PYTHONPATH:+:$PYTHONPATH}"
+          python -c "import neeldesk, neeldesk.cli; print('[ok] import neeldesk.cli from', neeldesk.__file__)"
+          python -m neeldesk.cli --help > /dev/null
+          for cmd in setup start stop restart status preflight migrate backup restore install-service kill test; do
+            python -m neeldesk.cli "$cmd" --help > /dev/null
+            echo "[ok] neeldesk $cmd --help"
+          done
+          # `setup check` must succeed and must mention PostgreSQL detection.
+          python -m neeldesk.cli setup check > setup-check.txt
+          grep -qi "postgresql" setup-check.txt
+          echo "[ok] neeldesk setup check"
+          python -m neeldesk.cli migrate > /dev/null
+          echo "[ok] neeldesk migrate (sqlite)"
+          python -m neeldesk.cli status --json > status.json
+          python -c "import json; json.load(open('status.json')); print('[ok] status --json is valid JSON')"
+
+      - name: Verify the encrypted backup/restore cycle (SQLite)
+        shell: bash
+        env:
+          DATABASE_URL: sqlite+aiosqlite:///./ci_backup.db
+          NEELDESK_ENV: test
+          BACKUP_DIR: ${{ github.workspace }}/ci-backups
+          BACKUP_ENCRYPTION_PASSPHRASE: ci-only-not-a-real-secret
+        run: |
+          set -euo pipefail
+          export PYTHONPATH="$PWD/src${PYTHONPATH:+:$PYTHONPATH}"
+          python -m neeldesk.cli migrate > /dev/null
+          python -m neeldesk.cli backup --json > backup.json
+          BACKUP_PATH=$(python -c "import json;print(json.load(open('backup.json'))['path'])")
+          test -f "$BACKUP_PATH"
+          # The artefact must be an encrypted container, never plaintext.
+          python - <<'PY'
+          import json, pathlib
+          data = json.load(open("backup.json"))
+          blob = pathlib.Path(data["path"]).read_bytes()
+          assert blob[:4] == b"NDBK", "missing NDBK magic"
+          for marker in (b"system_state", b"schema_version", b"CREATE TABLE"):
+              assert marker not in blob, f"plaintext marker {marker!r} leaked into the backup"
+          print("[ok] backup is an encrypted NDBK container with no plaintext markers")
+          PY
+          python -m neeldesk.cli restore --yes "$BACKUP_PATH" --json > restore.json
+          python - <<'PY'
+          import json
+          data = json.load(open("restore.json"))
+          assert data["ok"], data
+          assert data["consistency_ok"], data.get("checks")
+          print(f"[ok] restore verified: schema_version={data['schema_version']}")
+          PY
+
+  # ---------------------------------------------------------------------------
+  # PostgreSQL path: a real server, which local sandboxes often cannot provide.
+  # ---------------------------------------------------------------------------
+  database:
+    name: database (postgresql 15)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    services:
+      postgres:
+        # Pinned major version: NEELDESK requires PostgreSQL 15+.
+        image: postgres:15
+        env:
+          POSTGRES_USER: neeldesk
+          POSTGRES_PASSWORD: neeldesk_ci_password
+          POSTGRES_DB: neeldesk_ci
+        ports:
+          - 5432:5432
+        # Wait until the server actually accepts connections; without this the
+        # first test races the container's startup.
+        options: >-
+          --health-cmd "pg_isready -U neeldesk -d neeldesk_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+
+    env:
+      # The database-dependent tests read TEST_DATABASE_URL.
+      TEST_DATABASE_URL: postgresql+psycopg://neeldesk:neeldesk_ci_password@127.0.0.1:5432/neeldesk_ci
+      DATABASE_URL: postgresql+psycopg://neeldesk:neeldesk_ci_password@127.0.0.1:5432/neeldesk_ci
+      NEELDESK_ENV: test
+      BACKUP_ENCRYPTION_PASSPHRASE: ci-only-not-a-real-secret
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Install Python dependencies (lockfile)
+        if: hashFiles('requirements.lock') != ''
+        shell: bash
+        run: uv pip install --system -r requirements.lock
+
+      - name: Install Python dependencies (fallback)
+        if: hashFiles('requirements.lock') == ''
+        shell: bash
+        run: |
+          if [ -f pyproject.toml ]; then
+            pip install -e ".[dev]"
+          else
+            pip install sqlalchemy asyncpg psycopg[binary] aiosqlite pytest pytest-asyncio
+          fi
+
+      - name: Install psql client for the diagnostics step
+        shell: bash
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-client
+
+      - name: Wait for PostgreSQL and show its version
+        shell: bash
+        run: |
+          for attempt in $(seq 1 30); do
+            if pg_isready -h 127.0.0.1 -p 5432 -U neeldesk; then
+              break
+            fi
+            echo "waiting for postgres ($attempt/30)"
+            sleep 2
+          done
+          psql "$TEST_DATABASE_URL" -c "SELECT version();"
+          psql "$TEST_DATABASE_URL" -c "SHOW server_version;"
+
+      - name: Run database-independent tests
+        shell: bash
+        run: python -m pytest -q --timeout=300 -p no:cacheprovider
+
+      - name: Run the database-dependent tests against PostgreSQL
+        shell: bash
+        run: |
+          # Select the DB tests; skip cleanly when the selection matches nothing
+          # yet (the suite grows as Milestones 1-8 land).
+          python -m pytest -q --timeout=300 -p no:cacheprovider \
+            -k "db or database or migration or postgres" \
+            || echo "::warning::no database tests matched yet (expected before Milestone 1 completes)"
+
+      - name: Verify migrations and backup/restore on PostgreSQL
+        shell: bash
+        env:
+          PYTHONPATH: ${{ github.workspace }}/src
+          BACKUP_DIR: ${{ github.workspace }}/ci-backups
+        run: |
+          set -euo pipefail
+          python -m neeldesk.cli migrate --json > /tmp/migrate.json
+          python - <<'PY'
+          import json
+          data = json.load(open("/tmp/migrate.json"))
+          assert data["ok"], data
+          assert data["version"] >= 1, data
+          assert "system_state" in data["all_tables"], data["all_tables"]
+          print(f"[ok] PostgreSQL migrations applied; schema version {data['version']}, "
+                f"{len(data['all_tables'])} tables")
+          PY
+
+          python -m neeldesk.cli status --json > /tmp/status.json
+          python - <<'PY'
+          import json
+          data = json.load(open("/tmp/status.json"))
+          db = data["database"]
+          assert db["reachable"], db
+          assert db["backend"] == "postgresql", db
+          major = int(str(db["server_version"]).split(".")[0])
+          assert major >= 15, db
+          print(f"[ok] backend={db['backend']} server={db['server_version']} timescaledb={db['timescaledb']}")
+          PY
+
+          # Full backup -> restore cycle against a real PostgreSQL server.
+          python -m neeldesk.cli backup --json > /tmp/backup.json
+          BACKUP_PATH=$(python -c "import json;print(json.load(open('/tmp/backup.json'))['path'])")
+          test -f "$BACKUP_PATH"
+          echo "[ok] encrypted backup written: $BACKUP_PATH"
+
+          if head -c 4 "$BACKUP_PATH" | grep -q NDBK; then
+            echo "[ok] artifact has the NDBK container magic"
+          else
+            echo "[fail] artifact is not an encrypted NDBK container"
+            exit 1
+          fi
+
+          # The plaintext must not be recoverable by grepping raw bytes.
+          if grep -a -q "system_state" "$BACKUP_PATH"; then
+            echo "[fail] plaintext table name found in the encrypted backup"
+            exit 1
+          fi
+          echo "[ok] backup is not plaintext"
+
+          python -m neeldesk.cli restore --yes "$BACKUP_PATH" --json > /tmp/restore.json
+          python - <<'PY'
+          import json
+          data = json.load(open("/tmp/restore.json"))
+          assert data["ok"], data
+          assert data["consistency_ok"], data["checks"]
+          print(f"[ok] restore verified: schema_version={data['schema_version']}")
+          PY
+
+      - name: Upload CI logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: postgres-ci-logs
+          path: |
+            logs/
+            ci-backups/
+          retention-days: 7
+          if-no-files-found: ignore

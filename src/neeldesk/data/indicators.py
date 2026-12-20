@@ -603,22 +603,29 @@ def adx(
     minus_out: list[float | None] = _nones(n)
     if period <= 0 or n < 2 * period:
         return adx_out, plus_out, minus_out
-    plus_dm: list[Decimal] = [ZERO]
-    minus_dm: list[Decimal] = [ZERO]
+    # Directional movement is only defined from the *second* bar onwards, so the
+    # DM and TR series are both sliced to bars ``1..n-1`` before smoothing.  Both
+    # must start at the same bar: smoothing a DM list that carries a placeholder
+    # at bar 0 against a TR list that does not would pair each bar's DM with the
+    # previous bar's TR, shifting the whole DI/ADX series one bar early.
+    tr = _true_ranges(clean)[1:]
+    plus_dm: list[Decimal] = []
+    minus_dm: list[Decimal] = []
     for i in range(1, n):
         up = clean[i].high - clean[i - 1].high
         down = clean[i - 1].low - clean[i].low
         plus_dm.append(up if (up > down and up > ZERO) else ZERO)
         minus_dm.append(down if (down > up and down > ZERO) else ZERO)
-    tr = _true_ranges(clean)
     tr_smoothed = wilder_rma(tr, period)
     plus_smoothed = wilder_rma(plus_dm, period)
     minus_smoothed = wilder_rma(minus_dm, period)
     dx: list[Decimal | None] = _nones(n)
     with localcontext() as ctx:
         ctx.prec = PRECISION
-        for i in range(n):
-            tr_i, p_i, m_i = tr_smoothed[i], plus_smoothed[i], minus_smoothed[i]
+        # Sliced index ``j`` corresponds to bar ``j + 1``.
+        for j in range(len(tr_smoothed)):
+            i = j + 1
+            tr_i, p_i, m_i = tr_smoothed[j], plus_smoothed[j], minus_smoothed[j]
             if tr_i is None or p_i is None or m_i is None:
                 continue
             if tr_i == ZERO:
@@ -868,12 +875,17 @@ def swing_points(
     swing instead of disappearing, and it keeps the rule a pure function of the
     window.
 
-    A swing can only be confirmed once ``lookback`` bars exist to its right, so
-    the newest ``lookback`` bars never produce swings.  When the final bar is
-    still forming (``closed = False``) the confirmation window is extended by one
-    bar — a "swing" printed by the live candle can still be erased by the next
-    tick, so it is not reported.  (Callers that genuinely want the live bar to
-    count can drop it from the sequence before calling.)
+    A swing can only be confirmed once ``lookback`` **closed** bars exist to its
+    right, so the newest ``lookback`` bars never produce swings.  When the final
+    bar is still forming (``closed = False``) it cannot confirm anything, because
+    the live candle's high/low can still change on the next tick.
+
+    The right-hand comparison window is *always exactly* ``lookback`` bars.  It
+    must not grow to ``lookback + 1`` just because the last bar is unclosed: that
+    would re-test already-confirmed swings against a wider window and silently
+    delete them, making the swing set flip whenever the live bar's ``closed``
+    flag toggles.  A swing that has been confirmed is final — appending bars can
+    only ever *add* swings, never remove one.
 
     Returns ``(highs, lows)`` as lists of ``(index, time, price)`` in ascending
     index order.
@@ -884,15 +896,19 @@ def swing_points(
     lows: list[tuple[int, datetime, Decimal]] = []
     if lookback <= 0 or n < 2 * lookback + 1:
         return highs, lows
-    confirm = lookback
     if clean and not clean[-1].closed:
-        confirm = lookback + 1
-    for i in range(lookback, n - confirm):
+        # The forming bar cannot confirm anything, so the last *closed* bar is
+        # the newest valid right-hand edge.
+        last_closed = n - 2
+    else:
+        last_closed = n - 1
+    # ``i`` is confirmable only when ``lookback`` bars to its right are closed.
+    for i in range(lookback, last_closed - lookback + 1):
         bar = clean[i]
         left_high = clean[i - lookback : i]
-        right_high = clean[i + 1 : i + confirm + 1]
+        right_high = clean[i + 1 : i + lookback + 1]
         left_low = clean[i - lookback : i]
-        right_low = clean[i + 1 : i + confirm + 1]
+        right_low = clean[i + 1 : i + lookback + 1]
         if all(bar.high > other.high for other in left_high) and all(
             bar.high >= other.high for other in right_high
         ):

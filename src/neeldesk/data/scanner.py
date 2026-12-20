@@ -57,6 +57,7 @@ __all__ = [
     "build_snapshot",
     "composite_score",
     "filter_universe",
+    "rank_universe",
     "select_universe",
     "spread_bps",
     "UniverseSelection",
@@ -822,3 +823,55 @@ def filter_universe(
         ),
         now=now,
     )
+
+
+# --------------------------------------------------------------------------
+# Named ranking entry point
+# --------------------------------------------------------------------------
+
+
+def rank_universe(
+    *,
+    filters: Mapping[str, SymbolFilters],
+    tickers: Mapping[str, Ticker24h | Mapping[str, Any]],
+    settings: Settings | None = None,
+    atr_pct_14: Mapping[str, float | Decimal | None] | None = None,
+    adx_14: Mapping[str, float | None] | None = None,
+    regimes: Mapping[str, Any] | None = None,
+    prices: Mapping[str, Decimal | float | str] | None = None,
+    weights: Mapping[str, float] | None = None,
+    now: datetime | None = None,
+    limit: int | None = None,
+    min_volume_24h_usdt: Decimal | float | str | None = None,
+    max_spread_bps: Decimal | float | str | None = None,
+    min_listing_days: int | None = None,
+) -> list[tuple[str, float]]:
+    """Rank the tradable universe by the composite score (symbol, score) pairs.
+
+    A thin, explicit view of the *ranking* step on its own, for callers that want
+    the ordered symbols without materialising API rows (the backtester's
+    point-in-time universe, the desk's "what is hot right now" panel, and tests).
+
+    The ordering is exactly the one :func:`build_rows` uses — descending composite
+    score, then descending 24h quote volume, then ascending symbol — so the two
+    can never disagree.  ``score`` is the rounded composite in ``[0, 1]``.
+
+    Returns pairs in rank order; ``limit`` (default ``settings.universe_size``)
+    truncates the tail.  Pass ``limit=0`` for the full list.
+    """
+    rows = build_rows(
+        filters=filters,
+        tickers=tickers,
+        settings=settings,
+        atr_pct_14=atr_pct_14,
+        adx_14=adx_14,
+        regimes=regimes,
+        prices=prices,
+        weights=weights,
+        now=now,
+        limit=limit,
+        min_volume_24h_usdt=min_volume_24h_usdt,
+        max_spread_bps=max_spread_bps,
+        min_listing_days=min_listing_days,
+    )
+    return [(row.symbol, row.score) for row in rows]

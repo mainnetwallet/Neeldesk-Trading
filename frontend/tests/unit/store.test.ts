@@ -10,7 +10,8 @@ import {
   storeReducer,
   type StoreState,
 } from '../../src/state/store';
-import type { StatusResponse, StoreActionLike } from './helpers';
+import type { StoreActionLike } from './helpers';
+import type { StatusResponse } from '../../src/types';
 import { makeStatus } from './helpers';
 
 /**

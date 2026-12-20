@@ -1,0 +1,134 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  ===========================================================================
+  NEELDESK  Windows Task Scheduler definition
+  ===========================================================================
+
+  This file is a TEMPLATE. `neeldesk.ps1 install-service` (run from an elevated
+  PowerShell) substitutes the placeholders below and registers the task with:
+
+      schtasks /Create /TN NEELDESK /XML "rendered.xml" /F
+
+  Placeholders substituted at install time
+   (placeholders)
+    @REPO_ROOT@      absolute path to the NEELDESK checkout, e.g. C:\NEELDESK
+    @SERVICE_USER@   the Windows account that runs NEELDESK
+
+  ENCODING WHEN REGISTERING
+  -
+  This template is committed as UTF-8 (see .gitattributes) so it stays a valid,
+  diffable XML document that CI can parse with xml.etree.ElementTree.
+
+  Task Scheduler's `schtasks /Create /XML` prefers UTF-16 LE with a BOM.
+  `neeldesk install-service` re-encodes the rendered file to UTF-16 LE and
+  rewrites the declaration to match before calling schtasks. If you register
+  this template by hand instead, save a copy as "Unicode" (UTF-16 LE) in Notepad
+  first; otherwise schtasks may report a misleading "task XML is malformed"
+  error even though the document itself is valid.
+
+  What to change per installation
+   (per installation)
+  * UserId            : the account that runs NEELDESK. Use a dedicated service
+                        account or the operator's own account. NEVER use SYSTEM:
+                        SYSTEM has no user profile, so the virtualenv, .env ACLs
+                        and the user level PATH will not resolve.
+  * RunLevel          : LeastPrivilege (default) is correct; NEELDESK needs no
+                        administrator rights once installed. Use
+                        HighestAvailable only for a privileged listening port.
+  * WorkingDirectory  : must contain .env and is where the lock and runtime files
+                        live.
+  * RestartOnFailure  : the Task Scheduler equivalent of systemd's Restart=always.
+                        Retry every 1 minute, up to 999 times. Windows counts an
+                        instance that exits within 4 minutes as a failure and
+                        restarts it.
+  * ExecutionTimeLimit: PT0S means "no limit". A trading desk must never be
+                        killed simply for running long.
+
+  Manual registration (elevated PowerShell)
+   (manual registration)
+      schtasks /Create /TN NEELDESK /XML "C:\NEELDESK\deploy\neeldesk-task.xml" /F
+      schtasks /Query  /TN NEELDESK /V /FO LIST
+      schtasks /Run    /TN NEELDESK
+      schtasks /End    /TN NEELDESK
+      schtasks /Delete /TN NEELDESK /F
+
+  Why Task Scheduler and not a Windows Service
+   (rationale)
+  A real Windows service needs a compiled wrapper (or NSSM/pywin32) to satisfy
+  the Service Control Manager. Task Scheduler runs a plain console application in
+  the user's session with restart on failure, which matches the zero dependency
+  constraint of this project. The task starts at boot and restarts on failure.
+  ===========================================================================
+-->
+<Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Author>NEELDESK</Author>
+    <Description>NEELDESK autonomous Binance USD-M futures trading desk. Starts the API, dashboard and trading engine at system startup with restart on failure.</Description>
+    <URI>\NEELDESK</URI>
+  </RegistrationInfo>
+
+  <Triggers>
+    <!-- Start when the machine boots (before, and without, a user logging in). -->
+    <BootTrigger>
+      <Enabled>true</Enabled>
+      <!-- PT30S: let networking, DNS and the PostgreSQL service come up first. -->
+      <Delay>PT30S</Delay>
+    </BootTrigger>
+    <!-- Also start at logon, so an operator can start it manually mid session. -->
+    <LogonTrigger>
+      <Enabled>true</Enabled>
+      <Delay>PT15S</Delay>
+    </LogonTrigger>
+  </Triggers>
+
+  <Principals>
+    <Principal id="Author">
+      <UserId>@SERVICE_USER@</UserId>
+      <LogonType>Password</LogonType>
+      <!-- LeastPrivilege: NEELDESK needs no Administrator rights to trade.
+           Change to HighestAvailable only for a privileged listening port. -->
+      <RunLevel>LeastPrivilege</RunLevel>
+    </Principal>
+  </Principals>
+
+  <Settings>
+    <!-- A trading desk must keep running: never stop for being idle. -->
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowHardTerminate>true</AllowHardTerminate>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <RunOnlyIfNetworkAvailable>true</RunOnlyIfNetworkAvailable>
+    <IdleSettings>
+      <StopOnIdleEnd>false</StopOnIdleEnd>
+      <RestartOnIdle>false</RestartOnIdle>
+    </IdleSettings>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <Enabled>true</Enabled>
+    <Hidden>false</Hidden>
+    <RunOnlyIfIdle>false</RunOnlyIfIdle>
+    <WakeToRun>false</WakeToRun>
+    <!-- PT0S means no execution time limit. -->
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Priority>7</Priority>
+    <!-- The closest Task Scheduler equivalent of systemd's Restart=always:
+         retry after 1 minute, effectively without an upper bound. Windows treats
+         an instance that exits within 4 minutes as a failure and restarts it. -->
+    <RestartOnFailure>
+      <Interval>PT1M</Interval>
+      <Count>999</Count>
+    </RestartOnFailure>
+    <DisallowStartOnRemoteAppSession>false</DisallowStartOnRemoteAppSession>
+    <UseUnifiedSchedulingEngine>true</UseUnifiedSchedulingEngine>
+  </Settings>
+
+  <Actions Context="Author">
+    <Exec>
+      <!-- Launch through the PowerShell wrapper with an execution policy bypass
+           scoped to this single invocation only; no machine state is changed. -->
+      <Command>powershell.exe</Command>
+      <Arguments>-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "@REPO_ROOT@\neeldesk.ps1" start</Arguments>
+      <WorkingDirectory>@REPO_ROOT@</WorkingDirectory>
+    </Exec>
+  </Actions>
+</Task>

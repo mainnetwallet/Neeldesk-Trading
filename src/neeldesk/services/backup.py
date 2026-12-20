@@ -270,12 +270,29 @@ class BackupInfo:
 def _secret_candidates(settings: Settings) -> list[tuple[str, str]]:
     """``(label, value)`` pairs that must never appear in a backup payload.
 
-    ``secret_values`` already covers the configured API keys, tokens and the
-    backup passphrase itself.  The database password is added here because it
-    lives *inside* ``DATABASE_URL`` and would otherwise be dumped verbatim by a
-    naive ``pg_dump`` invoked with the URL.
+    Every configured secret is covered, each labelled with the ``.env`` variable
+    that holds it so the operator is told exactly what leaked.  The database
+    password is added separately because it lives *inside* ``DATABASE_URL`` and
+    would otherwise be dumped verbatim by a naive ``pg_dump`` invoked with the URL.
     """
-    pairs: list[tuple[str, str]] = [(f"settings:{i}", v) for i, v in enumerate(secret_values(settings))]
+    named: list[tuple[str, str]] = [
+        ("BINANCE_API_KEY", settings.binance_api_key),
+        ("BINANCE_API_SECRET", settings.binance_api_secret),
+        ("OPENAI_API_KEY", settings.openai_api_key),
+        ("TELEGRAM_BOT_TOKEN", settings.telegram_bot_token),
+        ("SESSION_SECRET_KEY", settings.session_secret_key),
+        ("DASHBOARD_ADMIN_PASSWORD", settings.dashboard_admin_password),
+        ("DASHBOARD_PASSWORD_HASH", settings.dashboard_password_hash),
+        ("NEWS_API_KEY", settings.news_api_key),
+        ("BACKUP_ENCRYPTION_PASSPHRASE", settings.backup_encryption_passphrase),
+    ]
+    pairs: list[tuple[str, str]] = [(name, value) for name, value in named if value]
+    # Defensive: keep parity with the shared redaction list used by the logger.
+    known = {value for _name, value in pairs}
+    for value in secret_values(settings):
+        if value and value not in known:
+            pairs.append(("a configured secret", value))
+            known.add(value)
 
     url = settings.database_url or ""
     try:
@@ -286,8 +303,8 @@ def _secret_candidates(settings: Settings) -> list[tuple[str, str]]:
         pairs.append(("DATABASE_URL password", unquote(parsed.password)))
     for label, value in list(pairs):
         if value and len(value) >= 4:
-            pairs.append((f"{label} (url-encoded)", _url_encode(value)))
-            pairs.append((f"{label} (base64)", base64.b64encode(value.encode("utf-8")).decode("ascii")))
+            pairs.append((f"{label} (url-encoded form)", _url_encode(value)))
+            pairs.append((f"{label} (base64 form)", base64.b64encode(value.encode("utf-8")).decode("ascii")))
     # Longest first so the most specific secret is the one reported.
     deduped: dict[str, str] = {}
     for label, value in pairs:
@@ -337,15 +354,20 @@ def assert_no_secrets(payload: bytes, settings: Settings) -> None:
 
 
 def resolve_passphrase(settings: Settings) -> str:
-    """Return the backup passphrase, falling back to ``NEELDESK_BACKUP_PASSPHRASE``."""
+    """Return the backup passphrase, falling back to ``NEELDESK_BACKUP_PASSPHRASE``.
+
+    The message is deliberately operation-neutral because the same passphrase
+    encrypts new backups and decrypts existing ones.
+    """
     passphrase = (settings.backup_encryption_passphrase or "").strip()
     if not passphrase:
         passphrase = os.environ.get("NEELDESK_BACKUP_PASSPHRASE", "").strip()
     if not passphrase:
         raise BackupError(
-            "BACKUP_ENCRYPTION_PASSPHRASE is not set, so the backup cannot be "
-            "encrypted. Set it in .env (e.g. `openssl rand -base64 32`) and retry. "
-            "NEELDESK never writes an unencrypted database dump."
+            "BACKUP_ENCRYPTION_PASSPHRASE is not set. It is required to encrypt a new "
+            "backup AND to decrypt an existing one. Set it in .env (e.g. "
+            "`openssl rand -base64 32`) or export NEELDESK_BACKUP_PASSPHRASE, then "
+            "retry. NEELDESK never writes an unencrypted database dump."
         )
     if len(passphrase) < 8:
         raise BackupError(
@@ -494,24 +516,47 @@ def redact_url(url: str) -> str:
 
 
 def sqlite_path_from_url(url: str) -> Path:
-    """Resolve the on-disk file behind a ``sqlite+aiosqlite://`` URL."""
-    parts = urlsplit(normalize_url(url))
-    if parts.netloc and parts.netloc not in ("", "localhost"):
+    """Resolve the on-disk file behind a ``sqlite+aiosqlite://`` URL.
+
+    :meth:`sqlalchemy.engine.url.make_url` is deliberately used instead of
+    :func:`urllib.parse.urlsplit`: SQLAlchemy defines how this project's engine
+    actually opens the file, and the two differ for the important cases::
+
+        sqlite+aiosqlite:///./neeldesk.db   -> "./neeldesk.db"   (relative)
+        sqlite+aiosqlite:///neeldesk.db     -> "neeldesk.db"     (relative)
+        sqlite+aiosqlite:////srv/nd.db      -> "/srv/nd.db"      (absolute)
+        sqlite+aiosqlite:///C:/data/nd.db   -> "C:/data/nd.db"   (Windows)
+
+    Using ``urlsplit`` would turn the relative ``./neeldesk.db`` into
+    ``/neeldesk.db`` and silently back up (or restore into) the wrong path.  The
+    backup must always read the same file the engine writes.
+    """
+    from sqlalchemy.engine.url import make_url
+
+    try:
+        parts = make_url(normalize_url(url))
+    except Exception as exc:  # pragma: no cover - malformed URL
+        raise BackupError(f"Cannot parse DATABASE_URL for SQLite backup: {exc}") from exc
+    if parts.get_backend_name() != "sqlite":
+        raise BackupError(f"Not a SQLite URL: {redact_url(url)}")
+    if parts.host not in (None, "", "localhost"):
         raise BackupError(
-            "In-memory or networked SQLite URLs are not backed up by NEELDESK; use a "
-            "file-backed database (sqlite+aiosqlite:///./neeldesk.db)."
+            f"SQLite URL host {parts.host!r} is not a local file. NEELDESK backs up "
+            "file-backed SQLite databases only (sqlite+aiosqlite:///./neeldesk.db)."
         )
-    raw_path = unquote(parts.path or "")
-    if raw_path in ("", "/", ":memory:") or ":memory:" in raw_path:
+    database = parts.database or ""
+    if not database or database == ":memory:" or database.startswith("file::memory:"):
         raise BackupError(
-            "DATABASE_URL points at an in-memory SQLite database; there is nothing to "
-            "back up. Set a file-backed URL such as "
+            "DATABASE_URL points at an in-memory SQLite database, so there is nothing "
+            "to back up. Set a file-backed URL such as "
             "sqlite+aiosqlite:///./neeldesk.db."
         )
-    if os.name == "nt" and raw_path.startswith("/") and len(raw_path) > 2 and raw_path[2] == ":":
-        # Windows absolute path: sqlite+aiosqlite:///C:/data/neeldesk.db
-        raw_path = raw_path[1:]
-    return Path(raw_path)
+    raw_path = unquote(database)
+    if ":memory:" in raw_path:
+        raise BackupError(
+            "DATABASE_URL points at an in-memory SQLite database; use a file-backed URL."
+        )
+    return Path(raw_path).expanduser()
 
 
 def find_pg_tool(name: str) -> str | None:
@@ -1070,7 +1115,9 @@ COUNTED_TABLES: tuple[str, ...] = (
 )
 
 
-async def _check_restored_database(settings: Settings) -> tuple[list[ConsistencyCheck], list[str], dict[str, int], int | None]:
+async def _check_restored_database(
+    settings: Settings,
+) -> tuple[list[ConsistencyCheck], list[str], dict[str, int], int | None, list[str]]:
     """Assert the restored database is complete and readable.
 
     The check is dialect-agnostic: it opens the restored target through the same
@@ -1177,7 +1224,7 @@ async def _check_restored_database(settings: Settings) -> tuple[list[Consistency
             await engine.dispose()
         except Exception:  # pragma: no cover
             pass
-    return checks, warnings, counts, version
+    return checks, warnings, counts, version, tables
 
 
 async def restore_backup(
@@ -1288,11 +1335,12 @@ async def restore_backup(
             shutil.rmtree(staging, ignore_errors=True)
 
     # -- consistency check ------------------------------------------------
-    checks, warnings, counts, version = await _check_restored_database(settings)
+    checks, warnings, counts, version, tables = await _check_restored_database(settings)
     result.checks = checks
     result.warnings.extend(warnings)
     result.row_counts = counts
     result.schema_version = version
+    result.tables = tables
     result.consistency_ok = all(c.ok for c in checks) and bool(checks)
     result.ok = result.consistency_ok
     if not result.consistency_ok:

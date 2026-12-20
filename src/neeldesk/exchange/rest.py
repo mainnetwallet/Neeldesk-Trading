@@ -287,6 +287,24 @@ class BinanceAPIError(BinanceError):
 # --------------------------------------------------------------------------
 
 
+def _build_payload(
+    params: Mapping[str, Any], *, timestamp_ms: int, recv_window: int | None
+) -> str:
+    """Form-encode ``params`` plus the signed ``recvWindow``/``timestamp`` tail.
+
+    ``recvWindow`` precedes ``timestamp`` to match the ordering used in Binance's
+    own published signed-endpoint examples, which lets the worked example in the
+    documentation double as a regression vector.  Binance re-signs the query string
+    it receives, so the ordering is free to choose; matching the docs is worth the
+    predictability.
+    """
+    ordered: dict[str, Any] = {k: v for k, v in params.items() if v is not None}
+    if recv_window is not None:
+        ordered["recvWindow"] = int(recv_window)
+    ordered["timestamp"] = int(timestamp_ms)
+    return urlencode(ordered)
+
+
 def build_signed_query(
     secret: str,
     params: Mapping[str, Any],
@@ -307,22 +325,14 @@ def build_signed_query(
         raise BinanceCredentialsError(
             "BINANCE_API_SECRET is empty; a signed endpoint cannot be called."
         )
-    ordered: dict[str, Any] = {k: v for k, v in params.items() if v is not None}
-    ordered["timestamp"] = int(timestamp_ms)
-    if recv_window is not None:
-        ordered["recvWindow"] = int(recv_window)
-    payload = urlencode(ordered)
+    payload = _build_payload(params, timestamp_ms=timestamp_ms, recv_window=recv_window)
     signature = hmac.new(secret.encode("utf-8"), payload.encode("utf-8"), hashlib.sha256).hexdigest()
     return f"{payload}&signature={signature}"
 
 
 def _signature_payload(params: Mapping[str, Any], *, timestamp_ms: int, recv_window: int | None) -> str:
     """The unsigned payload half of :func:`build_signed_query` (for tests/logging)."""
-    ordered: dict[str, Any] = {k: v for k, v in params.items() if v is not None}
-    ordered["timestamp"] = int(timestamp_ms)
-    if recv_window is not None:
-        ordered["recvWindow"] = int(recv_window)
-    return urlencode(ordered)
+    return _build_payload(params, timestamp_ms=timestamp_ms, recv_window=recv_window)
 
 
 # --------------------------------------------------------------------------

@@ -39,7 +39,7 @@ import xml.etree.ElementTree as ET
 from abc import ABC, abstractmethod
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from typing import Any, Final, Literal
 
@@ -292,19 +292,29 @@ class NewsProvider(ABC):
 
     @staticmethod
     def _annotate(items: Iterable[NewsItemData], symbols: Sequence[str]) -> list[NewsItemData]:
-        """Fill in per-item symbol matches from title + summary."""
+        """Resolve each item's ``symbols`` to the watched pairs it mentions.
+
+        When the watchlist matches, the item carries the **watched pair** names
+        (``BTCUSDT``) rather than the provider's bare base codes (``BTC``), because
+        every downstream consumer keys on pairs.  Provider-supplied codes are kept
+        only when nothing on the watchlist matches, so an item is never left with an
+        empty symbol list just because the watchlist is narrow.
+        """
         annotated: list[NewsItemData] = []
         for item in items:
             haystack = f"{item.title}\n{item.summary or ''}"
-            matched = match_symbols(haystack, symbols) if symbols else list(item.symbols)
-            merged = sorted({*(s.upper() for s in item.symbols), *matched})
+            matched = match_symbols(haystack, symbols) if symbols else []
+            if matched:
+                resolved = matched
+            else:
+                resolved = sorted({s.upper() for s in item.symbols})
             annotated.append(
                 NewsItemData(
                     source=item.source,
                     title=item.title,
                     url=item.url,
                     published_at=item.published_at,
-                    symbols=merged,
+                    symbols=resolved,
                     summary=item.summary,
                 )
             )

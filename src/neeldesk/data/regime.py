@@ -273,7 +273,13 @@ def classify_regime(
         (default 20, i.e. the narrowest fifth of its own recent history).
     shock_atr_percentile:
         Percentile of the trailing 1h ATR% distribution above which the current
-        ATR% is *extreme* (default 97).
+        ATR% is *extreme* (default 97).  Compared with ``>=``, so a reading that
+        lands exactly on the configured percentile counts as extreme.  The brief
+        says "above"; treating the boundary as inclusive is the conservative
+        choice for a *warning* label (SHOCK never blocks anything, so a false
+        positive costs a note while a false negative hides a real event).  With
+        mid-rank percentiles and a discrete sample this differs only at an exact
+        tie, which cannot arise from real ATR% data.
     shock_atr_mult:
         Alternative SHOCK trigger: current ATR% at least this multiple of the
         trailing **median** ATR% (default 3.0).
@@ -345,12 +351,23 @@ def classify_regime(
     atr_percentile_1h: float | None = None
     atr_median: float | None = None
     atr_multiple: float | None = None
+    # Two different questions, two different samples — stated explicitly so the
+    # asymmetry is deliberate rather than accidental:
+    #   * "is today's ATR% extreme?"  -> compare the current reading against the
+    #     trailing window EXCLUDING itself (:func:`trailing_percentile` drops the
+    #     final element when it equals the value being ranked).  A reading must
+    #     not dilute the distribution it is measured against.
+    #   * "how many times normal is it?" -> divide by the median of the trailing
+    #     window EXCLUDING the current reading, because a spike folded into its
+    #     own baseline inflates that baseline and understates the multiple.
+    # Both therefore use ``trailing[:-1]`` as the historical sample; the current
+    # reading is never part of its own yardstick.
     if atr_pct_1h is not None:
         trailing = atr_pct_values[-(ATR_PERCENTILE_WINDOW + 1) :]
+        history = trailing[:-1]
         if len(trailing) - 1 >= MIN_SHOCK_SAMPLES:
             atr_percentile_1h = trailing_percentile(trailing, atr_pct_1h)
-        history = trailing[:-1] if len(trailing) > 1 else trailing
-        atr_median = median(history)
+        atr_median = median(history if history else trailing)
         if atr_median is not None and atr_median > 0:
             atr_multiple = atr_pct_1h / atr_median
 

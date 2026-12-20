@@ -1364,10 +1364,14 @@ def cmd_setup(args: argparse.Namespace, console: Console) -> int:
     # equivalent; the positional form is what the specification names.
     selected = args.step or args.only
     steps: list[str] = ["check", "install", "database"] if selected == "all" else [selected]
+    # Collected so a multi-step run emits exactly ONE JSON document on stdout.
+    report: dict[str, Any] = {"ok": True, "steps": steps, "root": str(root), "dry_run": args.dry_run}
 
     if "check" in steps:
-        exit_code = setup_check(args, console)
+        exit_code = setup_check(args, console, section=report.setdefault("check", {}))
         if exit_code != EXIT_OK and args.require_postgres:
+            report["ok"] = False
+            _emit_setup_report(args, report)
             return exit_code
         if args.install:
             _offer_system_installs(args, console)
@@ -1403,6 +1407,8 @@ def cmd_setup(args: argparse.Namespace, console: Console) -> int:
         settings = apply_database_url_override(settings, database_url_override(args))
         exit_code = provision_database(args, console, settings, interactive=not args.no_provision)
         if exit_code != EXIT_OK:
+            report["ok"] = False
+            _emit_setup_report(args, report)
             return exit_code
         try:
             result = asyncio.run(_run_migrations(settings))
@@ -1422,9 +1428,14 @@ def cmd_setup(args: argparse.Namespace, console: Console) -> int:
 
     console.plain("")
     console.ok("setup finished. Next: `neeldesk preflight`, then `neeldesk start`.")
-    if args.json:
-        emit_json({"ok": True, "steps": steps, "root": str(root), "dry_run": args.dry_run})
+    _emit_setup_report(args, report)
     return EXIT_OK
+
+
+def _emit_setup_report(args: argparse.Namespace, report: dict[str, Any]) -> None:
+    """Emit the single ``setup`` JSON document when ``--json`` was given."""
+    if args.json:
+        emit_json(report)
 
 
 def _offer_system_installs(args: argparse.Namespace, console: Console) -> None:
@@ -2766,11 +2777,27 @@ def _install_service_windows(args: argparse.Namespace, console: Console) -> int:
             "    .\\neeldesk.ps1 install-service"
         )
         return EXIT_FAILURE
+    user = args.user or os.environ.get("USERNAME", "")
+    if not user:
+        console.fail(
+            "Could not determine the Windows account to run the task. Pass --user "
+            "NAME or run from a normal user session."
+        )
+        return EXIT_FAILURE
     xml = template.read_text(encoding="utf-8")
     xml = xml.replace("@REPO_ROOT@", str(root))
-    xml = xml.replace("@SERVICE_USER@", args.user or os.environ.get("USERNAME", ""))
+    xml = xml.replace("@SERVICE_USER@", user)
+    # Task Scheduler expects the XML declaration to match the file encoding.
+    # The template is committed as UTF-8 (diffable, CI-parseable); the staged
+    # copy handed to schtasks is UTF-16 LE with a BOM, as documented.
+    xml = xml.replace(
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<?xml version="1.0" encoding="UTF-16"?>',
+        1,
+    )
     staged = Path(tempfile.gettempdir()) / "neeldesk-task.xml"
-    staged.write_text(xml, encoding="utf-8")
+    staged.write_bytes(xml.encode("utf-16"))
+    console.debug(f"staged UTF-16 task definition at {staged}")
     completed = run_command(
         Command(
             ["schtasks", "/Create", "/TN", TASK_NAME, "/XML", str(staged), "/F"],
@@ -2779,10 +2806,19 @@ def _install_service_windows(args: argparse.Namespace, console: Console) -> int:
         console,
         check=False,
     )
+    try:
+        staged.unlink(missing_ok=True)
+    except OSError:  # pragma: no cover
+        pass
     if completed.returncode != 0:
         console.fail(
             f"schtasks /Create failed (exit {completed.returncode}): "
             f"{(completed.stderr or '').strip()}"
+        )
+        console.plain(
+            "  A common cause is a logon type that needs a stored password. "
+            "Register interactively with:\n"
+            f'    schtasks /Create /TN {TASK_NAME} /XML "<path>" /RU {user} /RP *'
         )
         return EXIT_FAILURE
     query = subprocess.run(

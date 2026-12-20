@@ -62,7 +62,7 @@ import logging
 import random
 import time
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Final
 
@@ -318,6 +318,75 @@ def _symbol_from_payload(payload: Mapping[str, Any], stream: str | None) -> str 
 # --------------------------------------------------------------------------
 
 
+def stream_type_token(stream: str) -> str:
+    """Reduce a full stream name to its bare stream type.
+
+    ``btcusdt@bookTicker`` -> ``bookTicker``; ``btcusdt@depth@100ms`` -> ``depth``;
+    ``btcusdt@kline_15m`` -> ``kline``; ``!bookTicker`` -> ``bookTicker``.
+    """
+    name = stream.strip()
+    if "@" in name:
+        name = name.split("@", 1)[1]
+    else:
+        name = name.lstrip("!")
+    return name.split("@", 1)[0].split("_", 1)[0]
+
+
+def guard_category_token(stream: str) -> str:
+    """Reduce a full stream name to the token the host guard classifies on.
+
+    Binance names streams ``<symbol>@<streamType>`` (``btcusdt@bookTicker``),
+    ``<symbol>@<streamType>@<speed>`` (``btcusdt@markPrice@1s``) or
+    ``<symbol>@<streamType>_<interval>`` (``btcusdt@kline_15m``), while
+    :data:`neeldesk.exchange.guard.STREAM_CATEGORY` is keyed on the *stream type*
+    alone.  The guard's ``required_category`` splits on the **first** ``@``, so
+    handing it a full name would reduce ``btcusdt@bookTicker`` to ``btcusdt``, miss
+    the lookup table and fall back to the ``market`` default — misrouting every
+    public stream.  Handing it ``bookTicker`` instead makes the guard's own split
+    land on the key it expects.
+
+    The interval suffix is stripped for the kline families so they classify
+    explicitly rather than by falling through to the default.  User-data event
+    names (``ACCOUNT_UPDATE``, ...) contain no ``@`` and are returned unchanged.
+    """
+    name = stream.strip()
+    if not name:
+        return name
+    if "@" in name:
+        token = name.split("@", 1)[1]
+    else:
+        token = name.lstrip("!")
+    if token.startswith("kline_"):
+        return "kline"
+    if token.startswith("continuousKline_"):
+        return "continuousKline"
+    return token
+
+
+def normalise_stream_name(stream: str) -> str:
+    """Canonicalise a stream name for the wire.
+
+    Only the **symbol** may be lowercased.  Binance's stream *type* is
+    case-sensitive and a lowercased type is accepted at subscribe time but silently
+    delivers **no data** — verified live on 2026-12-20::
+
+        wss://fstream.binancefuture.com/market/ws/btcusdt@markprice@1s  -> 0 frames
+        wss://fstream.binancefuture.com/market/ws/btcusdt@markPrice@1s  -> markPriceUpdate
+
+    So ``BTCUSDT@markPrice@1s`` becomes ``btcusdt@markPrice@1s`` while the type
+    suffix passes through untouched.  All-market streams (``!bookTicker``,
+    ``!markPrice@arr@1s``) have no symbol to normalise and are returned verbatim —
+    their type casing matters just as much and was verified live on the same date.
+    """
+    name = stream.strip()
+    if not name or name.startswith("!"):
+        return name
+    if "@" not in name:
+        return name.lower()
+    symbol, _, rest = name.partition("@")
+    return f"{symbol.lower()}@{rest}"
+
+
 class RoutedWebSocketManager:
     """Three strictly isolated WebSocket connections with automatic recovery.
 
@@ -468,10 +537,14 @@ class RoutedWebSocketManager:
             if not isinstance(raw, str) or not raw.strip():
                 raise ValueError(f"stream names must be non-empty strings, got {raw!r}")
             name = raw.strip()
-            # Category check first: it is the safety-critical one.
-            self.guard.assert_stream_category(name, normalised)
+            # Category check first: it is the safety-critical one.  The guard is
+            # handed the stream *type* token because that is what its lookup table
+            # is keyed on (see guard_category_token).
+            self.guard.assert_stream_category(guard_category_token(name), normalised)
             self._assert_stream_known(name, normalised)
-            validated.append(name.lower() if normalised != "private" else name)
+            # Only the symbol is lowercased; the stream type is case-sensitive and
+            # a lowercased type silently delivers nothing (see normalise_stream_name).
+            validated.append(name if normalised == "private" else normalise_stream_name(name))
         return validated
 
     @staticmethod
@@ -490,10 +563,14 @@ class RoutedWebSocketManager:
                 f"{stream!r} is not a user-data event; the private connection carries "
                 f"{sorted(PRIVATE_EVENTS)}"
             )
-        base = stream.split("@", 1)[0]
-        if base.startswith("!"):
-            # All-market streams such as ``!bookTicker`` / ``!markPrice@arr``.
-            return
+        if "@" not in stream:
+            # All-market streams such as ``!bookTicker`` carry no ``@``.
+            if stream.startswith("!") and stream.lstrip("!").split("_", 1)[0] in KNOWN_STREAM_PREFIXES:
+                return
+            raise ValueError(
+                f"unknown stream {stream!r}: expected '<symbol>@{sorted(KNOWN_STREAM_PREFIXES)}'"
+            )
+        base = stream_type_token(stream)
         if base in KNOWN_STREAM_PREFIXES:
             return
         raise ValueError(
@@ -986,5 +1063,8 @@ __all__ = [
     "WebSocketFeedError",
     "build_event_key",
     "event_kind_for",
+    "guard_category_token",
+    "normalise_stream_name",
+    "stream_type_token",
     "unwrap_payload",
 ]

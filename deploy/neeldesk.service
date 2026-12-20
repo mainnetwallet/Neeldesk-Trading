@@ -1,0 +1,126 @@
+# =============================================================================
+# NEELDESK — systemd service unit (Linux)
+# =============================================================================
+#
+# This file is a TEMPLATE. `neeldesk install-service` (run as root) renders the
+# placeholders below with this installation's real paths, writes the result to
+# /etc/systemd/system/neeldesk.service, enables it, restarts it, and then
+# verifies the result with `systemctl is-enabled` and `systemctl is-active`.
+#
+# Placeholders substituted at install time
+# ----------------------------------------
+#   @REPO_ROOT@      absolute path to the NEELDESK checkout
+#   @VENV_PYTHON@    absolute path to <repo>/.venv/bin/python
+#   @SERVICE_USER@   the unprivileged account that runs NEELDESK
+#
+# What to change per installation
+# -------------------------------
+#  * User / Group      — create a dedicated account and give it ownership of the
+#                        repo, .env and the data directory:
+#                          sudo useradd --system --create-home neeldesk
+#                          sudo chown -R neeldesk:neeldesk /opt/neeldesk
+#                        NEVER run NEELDESK as root: it holds exchange API keys.
+#  * WorkingDirectory  — must contain .env and be where the lock/runtime files
+#                        live. It must be a LOCAL disk, not NFS.
+#  * RestartSec        — 5s is a good default. systemd has no true exponential
+#                        backoff, so the StartLimit* knobs below cap the damage:
+#                        5 failed starts inside 300s stop the loop entirely.
+#  * MemoryMax         — optional hard ceiling; uncomment and size to the host.
+#  * Environment=      — any variable can be pinned here, but prefer .env so all
+#                        configuration stays in one place with one permission set.
+#
+# Enable with:
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now neeldesk.service
+#   journalctl -u neeldesk.service -f
+#
+# The `neeldesk start` command runs in the FOREGROUND and never daemonizes, which
+# is exactly what Type=simple wants. Shutdown is driven through the authenticated
+# local control endpoint (DECISIONS.md D-04), so no POSIX signal handling is
+# required inside the application.
+# =============================================================================
+
+[Unit]
+Description=NEELDESK — autonomous Binance USDⓈ-M futures trading desk
+Documentation=file://@REPO_ROOT@/PLAN.md
+After=network-online.target
+Wants=network-online.target
+# PostgreSQL on the same host: make the ordering explicit so the first start does
+# not race the database. Remove this pair when the database is remote.
+After=postgresql.service
+
+# --- Restart / start-rate limiting (this is the "exponential-ish backoff") ---
+# systemd does not support a variable backoff directly. The combination below
+# gives bounded retries: Restart=always plus RestartSec=5 retries forever, while
+# StartLimitIntervalSec/StartLimitBurst stop a crash loop after 5 tries in 300s
+# and leave the unit in a failed state for an operator to inspect. Raise
+# StartLimitBurst for flaky hosts; lower it to fail faster on a broken config.
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=@SERVICE_USER@
+Group=@SERVICE_USER@
+WorkingDirectory=@REPO_ROOT@
+
+# The absolute venv interpreter: never rely on PATH inside a unit.
+ExecStart=@VENV_PYTHON@ -m neeldesk.cli start
+# `neeldesk stop` performs the authenticated graceful stop. It is used only for
+# an explicit `systemctl stop`; a plain SIGTERM is also handled by uvicorn.
+ExecStop=@VENV_PYTHON@ -m neeldesk.cli stop --timeout 30
+# How long systemd waits for the graceful stop before sending SIGKILL.
+TimeoutStopSec=45
+# Startup grace: migrations and the first database connection can take a moment.
+TimeoutStartSec=180
+
+Restart=always
+RestartSec=5
+
+# --- Environment -------------------------------------------------------------
+# `-` makes a missing file non-fatal, which keeps the unit loadable during a
+# first-time setup. All secrets live in .env with chmod 600, never in this unit.
+EnvironmentFile=-@REPO_ROOT@/.env
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONUTF8=1
+Environment=PYTHONIOENCODING=utf-8
+Environment=PYTHONPATH=@REPO_ROOT@/src
+
+# --- Logging -----------------------------------------------------------------
+# The process also writes its own rotating log via LOG_DIR; these files capture
+# anything emitted before logging is configured, plus hard crashes.
+StandardOutput=append:@REPO_ROOT@/logs/service.log
+StandardError=append:@REPO_ROOT@/logs/service.err.log
+# Prevent journald from also capturing duplicates of the same stream.
+SyslogIdentifier=neeldesk
+
+# --- Hardening ---------------------------------------------------------------
+# NEELDESK needs to write only inside its own directory. Everything else is
+# denied. Do not add ReadWritePaths for /etc, /root or /home.
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+RestrictNamespaces=true
+LockPersonality=true
+MemoryDenyWriteExecute=false
+# The repo, .env and the data directories must remain writable by the service
+# user (lock files, logs/, backups/, the SQLite file when used).
+ReadWritePaths=@REPO_ROOT@
+# Network is required for Binance, OpenAI and Telegram.
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+
+# Optional hard memory ceiling — uncomment and size to the host.
+# MemoryMax=2G
+
+[Install]
+WantedBy=multi-user.target
