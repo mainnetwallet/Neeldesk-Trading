@@ -23,5 +23,6 @@ fi
 # annotation holding the end of the log, where the actual error is.
 body="$(tail -n 30 "$log")"
 body="${body//'%'/'%25'}"; body="${body//$'\r'/}"; body="${body//$'\n'/'%0A'}"
-echo "::error title=step failed (last lines of stderr)::${body: -3000}"
+[ "${#body}" -gt 3000 ] && body="${body: -3000}"
+echo "::error title=step failed (last lines of stderr)::${body}"
 exit 0
