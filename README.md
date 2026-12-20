@@ -54,6 +54,13 @@ powershell -ExecutionPolicy Bypass -File .\neeldesk.ps1 setup
 
 `install-service` (auto-start on boot) additionally needs **Administrator**.
 
+> `setup` installs Python dependencies with `uv pip install --link-mode copy`.
+> `uv` defaults to hardlinks, and a hardlink cannot cross a filesystem boundary:
+> when the virtualenv and the uv cache are on different mounts (a tmpfs `/tmp`, a
+> container bind mount, a separate volume) the install looks successful but every
+> import fails with a confusing `No module named pytest.__main__`. Copying is
+> slower and always correct.
+
 ---
 
 ## Quick start — Linux VPS

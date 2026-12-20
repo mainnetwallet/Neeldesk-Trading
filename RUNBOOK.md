@@ -277,6 +277,7 @@ liquidation, kill-switch failure). Add `/status` to a chat with the bot for a qu
 | LIVE switch disabled, "configuration changed" | Config, prompt or code changed after preflight | Re-run `preflight` |
 | Position stuck `UNPROTECTED` | Stop placement and close both failed | **Emergency.** Check `CRITICAL` alerts and act in the Binance UI |
 | Dashboard shows `frontend_not_built` | The SPA was never built | `./neeldesk.sh setup`, or `npm run build` in `frontend/` |
+| `No module named pytest.__main__; 'pytest' is a package and cannot be directly executed` | `uv` installed with **hardlinks** while the virtualenv and the uv cache sit on different filesystems (a tmpfs `/tmp`, a container bind mount, a separate volume). A hardlink cannot cross a filesystem, so the files are listed but have broken inodes. | `neeldesk setup` already forces `--link-mode=copy`. If you installed by hand, re-run with `uv pip install --link-mode copy -r requirements.lock`, or set `UV_LINK_MODE=copy`. |
 | Telegram commands ignored | Chat ID not in `TELEGRAM_ALLOWED_CHAT_IDS` | Add the numeric chat ID; commands from unknown chats are dropped and logged |
 
 ### Logs

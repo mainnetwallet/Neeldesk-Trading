@@ -991,7 +991,7 @@ def install_python_dependencies(
         if command_exists("uv"):
             run_command(
                 Command(
-                    ["uv", "pip", "install", "--python", str(target_python), "-r", str(lockfile)],
+                    _uv_pip_install_argv(str(target_python), ["-r", str(lockfile)]),
                     "install dependencies (uv)",
                 ),
                 console,
@@ -1014,11 +1014,40 @@ def install_python_dependencies(
         target_python = python if python.exists() else current_python()
         editable = root
         if command_exists("uv"):
-            argv = ["uv", "pip", "install", "--python", str(target_python), "-e", f"{editable}[dev]"]
+            argv = _uv_pip_install_argv(str(target_python), ["-e", f"{editable}[dev]"])
         else:
             argv = [str(target_python), "-m", "pip", "install", "-e", f"{editable}[dev]"]
         run_command(Command(argv, "install dependencies (editable)"), console, dry_run=args.dry_run)
     console.ok("Python dependencies satisfied.")
+
+
+def _uv_pip_install_argv(target_python: str, extra: list[str]) -> list[str]:
+    """Build a ``uv pip install`` argv that is safe across filesystems.
+
+    ``uv`` defaults to **hardlink** mode, which links installed files back to its
+    own cache.  A hardlink cannot span filesystems, and when the cache and the
+    virtualenv live on different ones (a tmpfs ``/tmp``, a container bind mount, a
+    separate volume) the install appears to succeed while producing **broken
+    inodes**: ``os.listdir`` still shows the files, but ``os.stat`` and every
+    import fail with ``FileNotFoundError``.  The visible symptom is a confusing
+    ``No module named pytest.__main__; 'pytest' is a package and cannot be
+    directly executed`` when running the test suite, with no hint about the cause.
+
+    ``--link-mode=copy`` sidesteps this entirely at the cost of some disk space,
+    which is the right trade for a setup path that has to work on an unknown
+    machine.  ``UV_LINK_MODE`` is honoured by uv itself, so an operator who wants
+    hardlinks on a single-filesystem host can still set it.
+    """
+    return [
+        "uv",
+        "pip",
+        "install",
+        "--python",
+        target_python,
+        "--link-mode",
+        "copy",
+        *extra,
+    ]
 
 
 def install_frontend(args: argparse.Namespace, console: Console, root: Path) -> None:

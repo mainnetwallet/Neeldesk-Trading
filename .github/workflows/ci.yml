@@ -82,7 +82,11 @@ jobs:
       - name: Install Python dependencies (lockfile)
         if: hashFiles('requirements.lock') != ''
         shell: bash
-        run: uv pip install --system -r requirements.lock
+        # --link-mode=copy: uv hardlinks by default, and a hardlink cannot cross a
+        # filesystem boundary. On a runner whose workspace and uv cache are on
+        # different mounts that yields broken inodes that list but cannot be
+        # imported. Copying is slower and always correct.
+        run: uv pip install --system --link-mode copy -r requirements.lock
 
       - name: "Install Python dependencies (fallback: editable + dev extras)"
         if: hashFiles('requirements.lock') == ''
@@ -373,7 +377,11 @@ jobs:
       - name: Install Python dependencies (lockfile)
         if: hashFiles('requirements.lock') != ''
         shell: bash
-        run: uv pip install --system -r requirements.lock
+        # --link-mode=copy: uv hardlinks by default, and a hardlink cannot cross a
+        # filesystem boundary. On a runner whose workspace and uv cache are on
+        # different mounts that yields broken inodes that list but cannot be
+        # imported. Copying is slower and always correct.
+        run: uv pip install --system --link-mode copy -r requirements.lock
 
       - name: Install Python dependencies (fallback)
         if: hashFiles('requirements.lock') == ''
