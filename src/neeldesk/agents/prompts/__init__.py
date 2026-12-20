@@ -61,6 +61,15 @@ def load_role_prompt(role: str) -> str:
     return path.read_text(encoding="utf-8").strip()
 
 
+@lru_cache(maxsize=1)
+def load_desk_protocol() -> str:
+    """The shared teamwork rules every agent gets in a dynamic meeting."""
+    path = PROMPT_DIR / "desk_protocol.txt"
+    if not path.is_file():  # pragma: no cover - packaging guard
+        raise FileNotFoundError(f"Missing desk protocol prompt: {path}")
+    return path.read_text(encoding="utf-8").strip()
+
+
 def build_system_prompt(role: str, *, extra: str | None = None) -> str:
     """Compose the common baseline with the role-specific instructions."""
     parts = [COMMON_SYSTEM_PROMPT, "", load_role_prompt(role)]
@@ -80,6 +89,11 @@ def prompt_fingerprint() -> str:
     for role in ROLES:
         digest.update(role.encode("utf-8"))
         digest.update(load_role_prompt(role).encode("utf-8"))
+    # The dynamic desk's teamwork rules and roster shape every agent's behaviour too.
+    from neeldesk.agents.roster import roster_fingerprint
+
+    digest.update(load_desk_protocol().encode("utf-8"))
+    digest.update(roster_fingerprint().encode("utf-8"))
     return digest.hexdigest()
 
 
@@ -88,6 +102,7 @@ __all__ = [
     "PROMPT_VERSION",
     "ROLES",
     "build_system_prompt",
+    "load_desk_protocol",
     "load_role_prompt",
     "prompt_fingerprint",
 ]

@@ -211,6 +211,23 @@ class Settings(BaseSettings):
     #: Character budget of one agent's remembered conversation; 0 turns memory off.
     ai_agent_history_chars: int = Field(default=300000, alias="AI_AGENT_HISTORY_CHARS", ge=0)
 
+    # Meeting mode.  "dynamic": agents are called when needed and ask each other;
+    # "classic": every role at every stage, as in the original five-stage protocol.
+    meeting_mode: Literal["dynamic", "classic"] = Field(default="dynamic", alias="MEETING_MODE")
+    #: Model calls of ONE meeting allowed in flight at the same time.
+    meeting_max_parallel: int = Field(default=2, alias="MEETING_MAX_PARALLEL", ge=1, le=6)
+    #: Ceiling on model calls per meeting; 8 of them are kept back for votes, plan, critic.
+    meeting_max_calls: int = Field(default=20, alias="MEETING_MAX_CALLS", ge=8, le=80)
+    #: How many levels deep agents may ask each other (A asks B, B asks C, ...).
+    meeting_max_ask_depth: int = Field(default=2, alias="MEETING_MAX_ASK_DEPTH", ge=0, le=3)
+    #: Rounds the Head Trader may consult teammates before the vote.
+    meeting_chair_rounds: int = Field(default=2, alias="MEETING_CHAIR_ROUNDS", ge=1, le=3)
+    #: Stop a meeting early when two analysts already pre-voted NO_TRADE.
+    meeting_early_exit: bool = Field(default=True, alias="MEETING_EARLY_EXIT")
+    #: Comma-separated agents to switch off (Bull, Bear, Reviewer, ...).  Agents that
+    #: hold a vote or the veto cannot be switched off.
+    meeting_disabled_agents: str = Field(default="", alias="MEETING_DISABLED_AGENTS")
+
     # -- 5. Database -------------------------------------------------------
     database_url: str = Field(
         # Local-development default only. It points at 127.0.0.1 and the password is a
@@ -385,6 +402,13 @@ class Settings(BaseSettings):
         if kind in {"rss", "api"}:
             return kind  # type: ignore[return-value]
         return ""
+
+    @property
+    def meeting_disabled_agent_list(self) -> tuple[str, ...]:
+        """``MEETING_DISABLED_AGENTS`` as a clean tuple of role ids."""
+        return tuple(
+            r for r in (p.strip().lower() for p in self.meeting_disabled_agents.split(",")) if r
+        )
 
     @property
     def news_configured(self) -> bool:

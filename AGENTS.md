@@ -121,3 +121,45 @@ Every agent talks to the model through an `AgentSession`, one per `(meeting, rol
 | `AI_RETRY_BASE_SECONDS` / `AI_RETRY_MAX_SECONDS` | `2` / `30` | Backoff start and cap |
 | `AI_AGENT_REPAIR_TURNS` | `2` | Fix-up turns allowed for an unusable reply |
 | `AI_AGENT_HISTORY_CHARS` | `300000` | Per-agent memory budget; `0` turns memory off |
+
+---
+
+## 6. Dynamic Desk (`MEETING_MODE=dynamic`, default)
+
+The five-stage protocol in section 3 fixes *which* agents speak at *which* stage. In dynamic mode (`src/neeldesk/agents/dynamic.py`) the gates and rules are identical, but agents are called **when they are needed** and can ask each other.
+
+### 6.1 Every agent knows the desk
+Each agent's system prompt gets the live roster (`src/neeldesk/agents/roster.py`): how many agents are on the desk right now, what each does, and what is worth asking it, plus the teamwork rules (`prompts/desk_protocol.txt`). The roster follows configuration: an agent switched off with `MEETING_DISABLED_AGENTS` disappears from every roster, and News is listed as unavailable when no news provider is configured. Technical, Order-flow, Derivatives, the Head Trader and the Critic can never be switched off.
+
+### 6.2 Flow
+
+| Step | Who is called | Calls |
+|---|---|---|
+| 1. Event gate | `news`, only if a provider is configured (an event block ends the meeting here) | 0–1 |
+| 2. Independent reports | `technical`, `orderflow`, `derivatives`, at most `MEETING_MAX_PARALLEL` at once, each with optional `asks` | 3 (+ one revision per analyst that asked) |
+| 3. Early stop | two or more analysts pre-voted `NO_TRADE` → `NO_TRADE` (`MEETING_EARLY_EXIT`) | 0 |
+| 4. Chair | `head_trader` chooses `VOTE_NOW`, `CONSULT` (with `asks`) or `NO_TRADE`, up to `MEETING_CHAIR_ROUNDS` rounds | 1–2 + consults |
+| 5. Votes | the three analysts vote; the Head Trader votes only if some direction could still reach 3 of 4 | 3–4 |
+| 6. Exposure | `position_manager`, only once a direction has won | 1 |
+| 7. Plan and pre-mortem | `head_trader`, `critic` exactly as in section 3 stages 4–5 | 2+ |
+
+Bull, Bear, Reviewer and the Position Manager are not part of any fixed stage: they answer when the Head Trader or a teammate asks.
+
+### 6.3 Asking a teammate
+An agent adds `{"to": <role>, "task": <self-contained request>, "why": <how it changes my view>}` to `asks`. The teammate does the task in its own call and replies `DONE`, `CANNOT_DO` or `NO_DATA`; the answer goes back to the asker, who revises (analysts) or decides (chair). A reply may itself ask a third agent, up to `MEETING_MAX_ASK_DEPTH` levels. An ask is **declined** (and the reason is shown to the asker and recorded in the transcript as a `CONSULT` entry) when the target is the asker, an agent already waiting on the chain, unavailable, the Scanner or the Critic, when the same target was already asked `3` times, or when the meeting's optional call budget is spent. The same task asked twice is answered once.
+
+### 6.4 What stays code
+The quorum (3 of 4 including the Head Trader), fail-closed on a missing analyst, voter, plan or Critic or a failing configured news provider, the Critic's veto with one revision, the deterministic `OrderValidator`, the deadline, and the rule that only the `Executor` touches orders. An ask is a request for work, never an order to vote a certain way: votes are cast in separate calls and counted by code.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `MEETING_MODE` | `dynamic` | `classic` restores section 3 exactly |
+| `MEETING_MAX_PARALLEL` | `2` | Model calls of one meeting in flight at once |
+| `MEETING_MAX_CALLS` | `20` | Per-meeting call ceiling; 8 are reserved for votes, plan and critic, optional asks stop before that |
+| `MEETING_MAX_ASK_DEPTH` | `2` | A asks B, B asks C |
+| `MEETING_CHAIR_ROUNDS` | `2` | Consult rounds before the vote |
+| `MEETING_EARLY_EXIT` | `true` | Stop when two analysts pre-voted `NO_TRADE` |
+| `MEETING_DISABLED_AGENTS` | empty | e.g. `bull,bear,reviewer` |
+
+Every meeting records `llm_calls` and `skipped` (the steps that could not change the outcome) next to its transcript.
+

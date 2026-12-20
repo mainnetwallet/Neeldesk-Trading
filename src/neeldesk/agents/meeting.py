@@ -78,6 +78,8 @@ class MeetingPhase(str, Enum):
     VOTE = "VOTE"
     PLAN = "PLAN"
     PREMORTEM = "PREMORTEM"
+    #: A teammate was asked something on demand (dynamic meetings).
+    CONSULT = "CONSULT"
     DONE = "DONE"
 
 
@@ -147,6 +149,10 @@ class MeetingOutcome:
     cost_usd: Decimal = Decimal("0")
     elapsed_seconds: float = 0.0
     error: str | None = None
+    #: Model calls this meeting made (dynamic meetings count every one).
+    llm_calls: int = 0
+    #: Steps the meeting skipped because they could not change the outcome.
+    skipped: list[str] = field(default_factory=list)
 
     @property
     def produced_plan(self) -> bool:
@@ -173,6 +179,8 @@ class MeetingOutcome:
             "cost_usd": str(self.cost_usd),
             "elapsed_seconds": self.elapsed_seconds,
             "error": self.error,
+            "llm_calls": self.llm_calls,
+            "skipped": list(self.skipped),
         }
 
 
@@ -1008,6 +1016,10 @@ class MeetingRunner:
             )
         return answer.value
 
+    def _system_prompt(self, role: str) -> str:
+        """The system prompt for ``role``.  Subclasses add roster and teamwork rules."""
+        return build_system_prompt(role)
+
     def _session_for(self, meeting_id: str, role: str) -> AgentSession:
         """The agent's conversation for this meeting, created on first use."""
         key = (meeting_id, role)
@@ -1033,7 +1045,7 @@ class MeetingRunner:
                 self.client,
                 role=role,
                 meeting_id=meeting_id,
-                system=build_system_prompt(role),
+                system=self._system_prompt(role),
                 policy=self.retry_policy,
                 on_event=on_event,
             )
