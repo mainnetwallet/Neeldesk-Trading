@@ -32,7 +32,7 @@ Autonomous Binance USDⓈ-M Futures trading agent for **PAPER** and **LIVE** boo
 ## Quick start — Windows PowerShell
 
 ```powershell
-git clone <repo-url> Neeldask
+git clone https://github.com/mainnetwallet/Neeldesk-Trading.git Neeldask
 cd Neeldask
 
 # 1. Fill in the configuration
@@ -66,7 +66,7 @@ powershell -ExecutionPolicy Bypass -File .\neeldesk.ps1 setup
 ## Quick start — Linux VPS
 
 ```bash
-git clone <repo-url> Neeldask
+git clone https://github.com/mainnetwallet/Neeldesk-Trading.git Neeldask
 cd Neeldask
 
 cp .env.example .env
