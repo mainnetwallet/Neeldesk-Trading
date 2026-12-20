@@ -99,17 +99,27 @@ class Console:
     Every method is safe to call on a Windows console that cannot encode an
     arbitrary glyph: the writer degrades to ASCII rather than raising
     ``UnicodeEncodeError``.
+
+    In ``--json`` mode all human progress is written to **stderr** so that stdout
+    carries exactly one parseable JSON document and nothing else.  That lets
+    ``neeldesk status --json | jq .`` work while the operator still sees progress.
     """
 
     def __init__(self, *, verbose: bool = False, json_mode: bool = False, stream: Any = None) -> None:
         self.verbose = verbose
         self.json_mode = json_mode
-        self._stream = stream if stream is not None else sys.stdout
+        if stream is not None:
+            self._stream = stream
+        elif json_mode:
+            self._stream = sys.stderr
+        else:
+            self._stream = sys.stdout
         self._ascii_only = self._detect_ascii_only()
 
     @staticmethod
     def _detect_ascii_only() -> bool:
-        encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
+        stream = sys.stderr if sys.stdout is None else sys.stdout
+        encoding = getattr(stream, "encoding", None) or "utf-8"
         try:
             "✓".encode(encoding)
             return False
@@ -154,7 +164,7 @@ class Console:
 
     def emit_json(self, payload: Any) -> None:
         """Machine-readable output; always plain ASCII-safe JSON."""
-        self._emit(json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=False, default=str))
+        emit_json(payload)
 
 
 def emit_json(payload: Any) -> None:
@@ -527,6 +537,9 @@ class CheckResult:
     install_hint: str = ""
     detail: str = ""
     optional: bool = False
+    #: Structured extras (e.g. ``{"server_reachable": False}``) so callers never
+    #: have to re-parse the human-readable ``detail`` string.
+    facts: dict[str, Any] = field(default_factory=dict)
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -536,6 +549,7 @@ class CheckResult:
             "required": self.required,
             "detail": self.detail,
             "optional": self.optional,
+            "facts": self.facts,
             "install": " ".join(_quote(p) for p in self.install) if self.install else "",
             "install_hint": self.install_hint,
         }
@@ -712,6 +726,7 @@ def check_postgres(*, timeout: float = 5.0) -> CheckResult:
         required=f">= {MIN_POSTGRES_MAJOR}",
     )
     psql = which("psql")
+    version_ok = False
     if psql:
         completed = subprocess.run(
             [psql, "--version"], capture_output=True, text=True, check=False, shell=False
@@ -719,22 +734,37 @@ def check_postgres(*, timeout: float = 5.0) -> CheckResult:
         raw = (completed.stdout or completed.stderr or "").strip()
         result.version = raw
         parsed = _parse_python_version(raw)
-        result.ok = bool(parsed and parsed[0] >= MIN_POSTGRES_MAJOR)
-        result.detail = f"found {psql}"
-        if not result.ok:
-            result.detail += f" — client tools look older than {MIN_POSTGRES_MAJOR}"
+        version_ok = bool(parsed and parsed[0] >= MIN_POSTGRES_MAJOR)
+        result.detail = f"psql found at {psql}"
+        if not version_ok:
+            result.detail += f" but it looks older than {MIN_POSTGRES_MAJOR}"
     else:
-        result.detail = "psql not found on PATH"
+        result.detail = "psql not found on PATH (no PostgreSQL client tools installed)"
 
     client_ok = command_exists("pg_dump")
     server_ok, server_detail = _try_postgres_connection(timeout=timeout)
     if server_ok:
-        result.ok = True
         result.detail += f"; server reachable ({server_detail})"
+    elif version_ok or client_ok:
+        result.detail += (
+            f"; installed but NO server is reachable ({server_detail}) — PostgreSQL can "
+            "be present yet unable to start (for example a container without SysV shared "
+            "memory: shmget returns ENOTSUP)"
+        )
     else:
-        result.detail += f"; server not reachable ({server_detail})"
+        result.detail += f"; no server reachable ({server_detail})"
+
+    # `ok` means the *server* is usable, which is what migrations/start need.
+    result.ok = server_ok
     result.install, result.install_hint = _postgres_install_command(detect_os())
-    result.detail += f"; client tools={client_ok}; server_reachable={server_ok}"
+    result.facts = {
+        "psql_found": bool(psql),
+        "version_ok": version_ok,
+        "client_tools": client_ok,
+        "server_reachable": server_ok,
+        "server_detail": server_detail,
+        "installed_but_unreachable": (version_ok or client_ok) and not server_ok,
+    }
     return result
 
 
@@ -786,7 +816,9 @@ def check_node() -> CheckResult:
     else:
         result.detail = "node not found on PATH"
     result.install, result.install_hint = _node_install_command(detect_os())
-    result.detail += f"; npm={command_exists('npm')}"
+    result.facts = {"node_found": bool(node), "npm": command_exists("npm")}
+    if not command_exists("npm"):
+        result.detail += "; npm is missing (Node.js ships it; check PATH)"
     return result
 
 
@@ -840,8 +872,15 @@ def current_python() -> Path:
     return Path(sys.executable)
 
 
-def setup_check(args: argparse.Namespace, console: Console) -> int:
-    """``setup check`` — detect the toolchain and print exact install commands."""
+def setup_check(
+    args: argparse.Namespace, console: Console, *, section: dict[str, Any] | None = None
+) -> int:
+    """``setup check`` — detect the toolchain and print exact install commands.
+
+    When ``section`` is supplied (the ``setup`` command running all three steps)
+    the result is written into it instead of being emitted, so the caller can
+    produce exactly one JSON document for the whole command.
+    """
     osinfo = detect_os()
     elevated = _has_elevated_rights()
     console.heading("NEELDESK setup — step 1/3: environment check")
@@ -879,11 +918,22 @@ def setup_check(args: argparse.Namespace, console: Console) -> int:
     if pg.ok:
         console.ok("PostgreSQL 15+ is present and reachable; the CLI will use it.")
     else:
+        if pg.facts.get("installed_but_unreachable"):
+            console.warn(
+                "PostgreSQL is installed but no server accepted a connection. This is "
+                "normal in restricted sandboxes (no SysV shared memory) and means the "
+                "PostgreSQL path cannot be verified locally."
+            )
+        else:
+            console.warn("PostgreSQL is NOT installed.")
         console.warn(
-            "PostgreSQL is NOT reachable. NEELDESK still runs locally in PAPER-only "
-            "mode against SQLite. Set in .env:"
+            "NEELDESK still runs locally in PAPER-only mode against SQLite. Set in .env:"
         )
         console.plain("    DATABASE_URL=sqlite+aiosqlite:///./neeldesk.db")
+        console.plain(
+            "    (or pass --database-url sqlite+aiosqlite:///./neeldesk.db to a single\n"
+            "     command). LIVE must not be enabled on SQLite."
+        )
         console.warn(
             "LIVE trading must not be used on SQLite: the advisory lock and the "
             "encrypted PostgreSQL backups assume a real server."
@@ -902,17 +952,18 @@ def setup_check(args: argparse.Namespace, console: Console) -> int:
         "Task Scheduler task. Use --install to be offered the exact commands above."
     )
 
-    if args.json:
-        emit_json(
-            {
-                "platform": osinfo,
-                "elevated": elevated,
-                "checks": [c.as_dict() for c in checks],
-                "missing_required": [c.name for c in missing_required],
-                "postgres_reachable": pg.ok,
-                "sqlite_fallback_url": "sqlite+aiosqlite:///./neeldesk.db",
-            }
-        )
+    payload = {
+        "platform": osinfo,
+        "elevated": elevated,
+        "checks": [c.as_dict() for c in checks],
+        "missing_required": [c.name for c in missing_required],
+        "postgres_reachable": pg.ok,
+        "sqlite_fallback_url": "sqlite+aiosqlite:///./neeldesk.db",
+    }
+    if section is not None:
+        section.update(payload)
+    elif args.json:
+        emit_json(payload)
     if missing_required and args.require_postgres:
         console.fail(
             "--require-postgres was given and these are missing: "
@@ -1309,7 +1360,10 @@ def cmd_setup(args: argparse.Namespace, console: Console) -> int:
         console.warn("Dry run: no changes will be written.")
 
     # The spec fixes the step order; `--only` allows re-running one step.
-    steps: list[str] = ["check", "install", "database"] if args.only == "all" else [args.only]
+    # `neeldesk setup check` (positional) and `neeldesk setup --only check` are
+    # equivalent; the positional form is what the specification names.
+    selected = args.step or args.only
+    steps: list[str] = ["check", "install", "database"] if selected == "all" else [selected]
 
     if "check" in steps:
         exit_code = setup_check(args, console)
@@ -1429,6 +1483,14 @@ def cmd_start(args: argparse.Namespace, console: Console) -> int:
     """Foreground run: database, lock, engine and API under one event loop."""
     root = repo_root()
     console.heading("NEELDESK start")
+    if is_windows():  # pragma: no cover - Windows only
+        # psycopg/aiosqlite behave predictably on the selector loop, and uvicorn
+        # is told to use plain asyncio, so uvloop is never required.
+        try:
+            asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())  # type: ignore[attr-defined]
+            console.debug("using WindowsSelectorEventLoopPolicy")
+        except AttributeError:  # pragma: no cover - non-Windows
+            pass
     try:
         return asyncio.run(_start_async(args, console, root))
     except KeyboardInterrupt:
@@ -2284,6 +2346,9 @@ def cmd_preflight(args: argparse.Namespace, console: Console) -> int:
     except Exception as exc:
         console.debug(f"preflight DB record skipped: {_short_error(exc)}")
 
+    # --json owns stdout so the document stays a single parseable JSON value.
+    if args.json:
+        emit_json(payload)
     console.plain("")
     if passed:
         console.ok(
@@ -2293,8 +2358,6 @@ def cmd_preflight(args: argparse.Namespace, console: Console) -> int:
     else:
         failed = [c["check"] for c in checks if not c["ok"] and c["critical"]]
         console.fail(f"Preflight FAILED. Failing checks: {', '.join(failed)}")
-    if args.json:
-        emit_json(payload)
     return EXIT_OK if passed else EXIT_PREFLIGHT_FAILED
 
 
@@ -2328,30 +2391,70 @@ async def _store_preflight(settings, payload: dict[str, Any]) -> None:
 
     from neeldesk.db import create_engine
 
+    # Mirrors neeldesk.db.models.PreflightRun without importing the ORM class, so
+    # the CLI stays usable even if the model layer is mid-refactor.
+    self_test = next(
+        (c.get("self_test", {}) for c in payload["checks"] if c["check"] == "safety_self_test"),
+        {},
+    )
     engine = create_engine(settings, pool=False)
     try:
         async with engine.begin() as conn:
-            await conn.execute(
-                text(
-                    "INSERT INTO preflight_runs "
-                    "(run_at, passed, config_hash, env, checks, self_test, error) "
-                    "VALUES (CURRENT_TIMESTAMP, :passed, :hash, :env, :checks, :self_test, NULL)"
-                ),
-                {
-                    "passed": bool(payload["passed"]),
-                    "hash": payload["config_hash"],
-                    "env": payload["env"],
-                    "checks": json.dumps(payload["checks"]),
-                    "self_test": json.dumps(
-                        next(
-                            (c.get("self_test", {}) for c in payload["checks"] if c["check"] == "safety_self_test"),
-                            {},
-                        )
+            dialect = conn.engine.url.get_backend_name()
+            if dialect.startswith("postgresql"):
+                await conn.execute(
+                    text(
+                        "INSERT INTO preflight_runs "
+                        "(run_at, passed, config_hash, env, checks, self_test, error) "
+                        "VALUES (now(), :passed, :hash, :env, CAST(:checks AS JSON), "
+                        "CAST(:self_test AS JSON), NULL)"
                     ),
-                },
-            )
+                    _preflight_binds(payload, self_test),
+                )
+            else:
+                await conn.execute(
+                    text(
+                        "INSERT INTO preflight_runs "
+                        "(run_at, passed, config_hash, env, checks, self_test, error) "
+                        "VALUES (CURRENT_TIMESTAMP, :passed, :hash, :env, :checks, :self_test, NULL)"
+                    ),
+                    _preflight_binds(payload, self_test),
+                )
+            # Keep the LIVE gate's system_state in step with the on-disk copy.
+            for key, value in (
+                ("preflight_config_hash", payload["config_hash"]),
+                ("preflight_passed_at", payload["run_at"] if payload["passed"] else ""),
+            ):
+                if dialect.startswith("postgresql"):
+                    await conn.execute(
+                        text(
+                            "INSERT INTO system_state (key, value, updated_at) "
+                            "VALUES (:k, :v, now()) "
+                            "ON CONFLICT (key) DO UPDATE SET value = :v, updated_at = now()"
+                        ),
+                        {"k": key, "v": value},
+                    )
+                else:
+                    await conn.execute(
+                        text(
+                            "INSERT INTO system_state (key, value, updated_at) "
+                            "VALUES (:k, :v, CURRENT_TIMESTAMP) "
+                            "ON CONFLICT(key) DO UPDATE SET value = :v, updated_at = CURRENT_TIMESTAMP"
+                        ),
+                        {"k": key, "v": value},
+                    )
     finally:
         await engine.dispose()
+
+
+def _preflight_binds(payload: dict[str, Any], self_test: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "passed": bool(payload["passed"]),
+        "hash": payload["config_hash"],
+        "env": payload["env"],
+        "checks": json.dumps(payload["checks"]),
+        "self_test": json.dumps(self_test),
+    }
 
 
 # --------------------------------------------------------------------------
@@ -2506,6 +2609,8 @@ def cmd_restore(args: argparse.Namespace, console: Console) -> int:
     for check in result.checks:
         marker = "[ok]" if check.ok else "[fail]"
         console.plain(f"{marker} {check.name}: {check.detail}")
+    if args.json:
+        emit_json(result.as_dict())
     if result.safety_copy:
         console.info(f"Previous database preserved at {result.safety_copy}")
     if result.ok:
@@ -2516,8 +2621,6 @@ def cmd_restore(args: argparse.Namespace, console: Console) -> int:
         )
     else:
         console.fail(f"Restore failed: {result.error or 'consistency check did not pass'}")
-    if args.json:
-        emit_json(result.as_dict())
     return EXIT_OK if result.ok else EXIT_CONSISTENCY_FAILED
 
 
@@ -2918,6 +3021,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_common(setup)
     setup.add_argument(
+        "step",
+        nargs="?",
+        choices=["check", "install", "database"],
+        default=None,
+        help="run one step directly: `neeldesk setup check` (same as --only check)",
+    )
+    setup.add_argument(
         "--only",
         choices=["all", "check", "install", "database"],
         default="all",
@@ -3060,12 +3170,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         console.warn("Interrupted.")
         return EXIT_INTERRUPTED
     except Exception as exc:  # noqa: BLE001 - the CLI must never show a bare traceback
-        console.fail(f"Unexpected error: {exc.__class__.__name__}: {_short_error(exc)}")
         if getattr(args, "verbose", False):
             import traceback
 
-            traceback.print_exc()
+            # stderr keeps a --json document on stdout parseable.
+            traceback.print_exc(file=sys.stderr)
+            console.fail(f"Unexpected error: {exc.__class__.__name__}: {_short_error(exc)}")
         else:
+            console.fail(f"Unexpected error: {exc.__class__.__name__}: {_short_error(exc)}")
             console.plain("  Re-run with --verbose for the full traceback.")
         return EXIT_FAILURE
 

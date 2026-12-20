@@ -1,0 +1,198 @@
+"""API contract tests: authentication, the LIVE gate, and response shapes."""
+
+from __future__ import annotations
+
+from decimal import Decimal
+
+import pytest
+from fastapi.testclient import TestClient
+
+from neeldesk.api.app import create_app
+from neeldesk.api.auth import AuthManager, hash_password
+from neeldesk.config import Book, Settings
+from neeldesk.execution.kill_switch import KillSwitch
+from neeldesk.execution.paper import PaperExecutor
+from neeldesk.exchange.models import SymbolFilters
+
+PASSWORD = "pw-1234567890"
+
+
+class FakeLive:
+    """A stand-in LIVE executor that never touches the network."""
+
+    book = Book.LIVE
+    enabled = False
+
+    async def set_enabled(self, enabled: bool, *, actor: str = "operator") -> None:
+        self.enabled = enabled
+
+
+@pytest.fixture()
+def client(settings: Settings) -> TestClient:
+    auth = AuthManager(
+        username="admin",
+        password_hash=hash_password(PASSWORD, iterations=10_000),
+        secret="s" * 64,
+    )
+    filters = SymbolFilters(symbol="TESTUSDT", tick_size=Decimal("0.01"), step_size=Decimal("0.001"))
+    paper = PaperExecutor(start_balance=Decimal("100"), filters={"TESTUSDT": filters})
+    kill = KillSwitch(
+        resolve_books=lambda: [paper], instance_id="nd-test-0001", retry_seconds=0, max_attempts=1
+    )
+    app = create_app(
+        settings,
+        services={
+            "executors": {Book.PAPER: paper, Book.LIVE: FakeLive()},
+            "kill_switch": kill,
+        },
+        auth=auth,
+        control_token="control-token",
+    )
+    return TestClient(app)
+
+
+@pytest.fixture()
+def authed(client: TestClient) -> TestClient:
+    response = client.post("/api/auth/login", json={"username": "admin", "password": PASSWORD})
+    assert response.status_code == 200, response.text
+    return client
+
+
+def test_health_needs_no_auth(client: TestClient) -> None:
+    body = client.get("/api/health").json()
+    assert body["ok"] is True
+    assert body["env"] == "demo"
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["/api/status", "/api/positions", "/api/plans", "/api/orders", "/api/fills", "/api/settings"],
+)
+def test_api_requires_authentication(client: TestClient, path: str) -> None:
+    assert client.get(path).status_code == 401
+
+
+def test_login_rejects_bad_credentials(client: TestClient) -> None:
+    response = client.post("/api/auth/login", json={"username": "admin", "password": "wrong"})
+    assert response.status_code == 401
+    assert response.json()["error"] == "invalid_credentials"
+
+
+def test_login_sets_httponly_cookie(client: TestClient) -> None:
+    response = client.post("/api/auth/login", json={"username": "admin", "password": PASSWORD})
+    cookie = response.headers["set-cookie"].lower()
+    assert "httponly" in cookie
+    assert "samesite=lax" in cookie
+
+
+def test_status_reports_both_books_and_money_as_strings(authed: TestClient) -> None:
+    body = authed.get("/api/status").json()
+    books = {b["book"]: b for b in body["books"]}
+    assert set(books) == {"PAPER", "LIVE"}
+    assert isinstance(books["PAPER"]["equity"], str)
+    assert body["kill_switch"]["state"] == "IDLE"
+
+
+def test_live_toggle_requires_reauthentication(authed: TestClient) -> None:
+    response = authed.post("/api/books/LIVE/toggle", json={"enabled": True, "confirm": True})
+    assert response.status_code == 403
+    assert response.json()["error"] == "reauth_required"
+
+
+def test_live_toggle_blocked_without_allow_live(authed: TestClient) -> None:
+    assert authed.post("/api/auth/reauth", json={"password": PASSWORD}).status_code == 200
+    response = authed.post("/api/books/LIVE/toggle", json={"enabled": True, "confirm": True})
+    assert response.status_code == 409
+    body = response.json()
+    assert body["error"] == "live_gate"
+    failing = {c["id"] for c in body["checks"] if not c["ok"]}
+    assert "allow_live" in failing
+    assert "preflight" in failing
+    assert "at risk" in body["message"]
+
+
+def test_live_gate_exposes_paper_evidence(authed: TestClient) -> None:
+    body = authed.get("/api/live/gate").json()
+    evidence = body["paper_evidence"]
+    assert evidence["closed_trades"] == 0
+    assert evidence["sample_size_ok"] is False
+    assert evidence["expectancy_r"] is None
+
+
+def test_kill_switch_requires_confirmation(authed: TestClient) -> None:
+    assert authed.post("/api/kill-switch", json={"confirm": False}).status_code == 409
+    response = authed.post("/api/kill-switch", json={"confirm": True})
+    assert response.status_code == 200
+    assert response.json()["state"] == "FLAT_VERIFIED"
+
+
+def test_settings_masks_secrets_and_marks_read_only(authed: TestClient) -> None:
+    body = authed.get("/api/settings").json()
+    assert body["values"]["BINANCE_API_KEY"] == "***"
+    assert body["values"]["OPENAI_API_KEY"] == "***"
+    assert "NEELDESK_ENV" in body["read_only_keys"]
+    assert "BINANCE_API_KEY" in body["secret_keys"]
+
+
+def test_settings_update_rejects_secret_and_readonly_keys(authed: TestClient) -> None:
+    authed.post("/api/auth/reauth", json={"password": PASSWORD})
+    body = authed.put(
+        "/api/settings",
+        json={"values": {"NEELDESK_ENV": "prod", "BINANCE_API_KEY": "leak"}},
+    ).json()
+    assert body["changed"] == []
+    assert set(body["rejected"]) == {"NEELDESK_ENV", "BINANCE_API_KEY"}
+
+
+def test_control_endpoint_requires_the_runtime_token(client: TestClient) -> None:
+    assert client.post("/api/internal/control/stop").status_code == 403
+    assert (
+        client.post(
+            "/api/internal/control/stop", headers={"Authorization": "Bearer wrong"}
+        ).status_code
+        == 403
+    )
+
+
+def test_control_endpoint_accepts_the_runtime_token(client: TestClient) -> None:
+    response = client.post(
+        "/api/internal/control/stop", headers={"Authorization": "Bearer control-token"}
+    )
+    assert response.status_code == 200
+
+
+@pytest.mark.parametrize(
+    "path,key",
+    [
+        ("/api/positions", "positions"),
+        ("/api/plans", "plans"),
+        ("/api/orders", "orders"),
+        ("/api/fills", "fills"),
+        ("/api/meetings", "meetings"),
+        ("/api/journal", "trades"),
+        ("/api/scanner", "items"),
+        ("/api/playbook", "setups"),
+        ("/api/backtest/runs", "runs"),
+        ("/api/alerts", "alerts"),
+        ("/api/market/strip", "items"),
+        ("/api/strategy-matrix", "rows"),
+        ("/api/execution-feed", "events"),
+    ],
+)
+def test_list_endpoints_return_contract_shape_when_empty(
+    authed: TestClient, path: str, key: str
+) -> None:
+    response = authed.get(path)
+    assert response.status_code == 200
+    assert key in response.json()
+
+
+def test_performance_returns_full_contract_shape(authed: TestClient) -> None:
+    body = authed.get("/api/performance").json()
+    for key in ("series", "books", "by_setup", "by_symbol", "by_regime", "versus_shadow"):
+        assert key in body
+
+
+def test_logout_clears_the_session(authed: TestClient) -> None:
+    assert authed.post("/api/auth/logout").status_code == 200
+    assert authed.get("/api/status").status_code == 401

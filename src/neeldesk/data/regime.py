@@ -297,8 +297,8 @@ def classify_regime(
     The label is *information*.  See the module docstring: nothing here can block
     or resize a trade.
     """
-    clean_4h = [b for b in (bars_4h or []) if b is not None]
-    clean_1h = [b for b in (bars_1h or []) if b is not None]
+    clean_4h = _usable_bars(bars_4h)
+    clean_1h = _usable_bars(bars_1h)
     reasons: list[str] = []
 
     as_of = _as_of(clean_4h, clean_1h)
@@ -474,6 +474,32 @@ def classify_regime(
 # --------------------------------------------------------------------------
 # Internal helpers
 # --------------------------------------------------------------------------
+
+
+def _usable_bars(bars: Sequence[Bar] | None) -> list[Bar]:
+    """Drop ``None`` entries and anything that is not a usable bar.
+
+    The classifier promises never to raise, and it is called from the meeting
+    path where a partial cache, a partly-populated row or a duck-typed test
+    double must not cost a decision.  A duck-typed bar is accepted as long as it
+    exposes the five attributes the maths needs; anything else is dropped and
+    surfaces as a smaller bar count (and therefore ``data_ok=False`` with a
+    reason), never as an exception.
+    """
+    out: list[Bar] = []
+    for bar in bars or ():
+        if bar is None:
+            continue
+        try:
+            if bar.time is None or bar.close is None:
+                continue
+            float(bar.high)
+            float(bar.low)
+            float(bar.open)
+        except (AttributeError, TypeError, ValueError):
+            continue
+        out.append(bar)
+    return out
 
 
 def _bb_width_percentile_latest(bars: Sequence[Bar]) -> float | None:

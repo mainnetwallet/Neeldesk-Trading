@@ -343,8 +343,15 @@ def rsi(bars: Sequence[Bar], period: int = 14) -> list[float | None]:
     out: list[float | None] = _nones(n)
     if period <= 0 or n < period + 1:
         return out
-    gains: list[Decimal] = [ZERO]
-    losses: list[Decimal] = [ZERO]
+    # ``deltas[j]`` is the change from bar ``j`` to bar ``j + 1``, i.e. index 0
+    # is the change *into* bar 1.  Building it this way (rather than prepending a
+    # placeholder at bar 0 and smoothing the whole list) is what puts the first
+    # Wilder seed on the change series ``1..period`` and therefore the first RSI
+    # on bar ``period`` — the convention Wilder published.  A leading placeholder
+    # would shift every value one bar early and make the first RSI appear on bar
+    # ``period - 1``, which no charting package agrees with.
+    gains: list[Decimal] = []
+    losses: list[Decimal] = []
     for i in range(1, n):
         delta = series[i] - series[i - 1]
         gains.append(delta if delta > ZERO else ZERO)
@@ -354,9 +361,10 @@ def rsi(bars: Sequence[Bar], period: int = 14) -> list[float | None]:
     hundred = HUNDRED
     with localcontext() as ctx:
         ctx.prec = PRECISION
-        for i in range(n):
-            g = avg_gain[i]
-            losses_i = avg_loss[i]
+        for i in range(period, n):
+            # ``avg_gain[i - 1]`` is the smoothed change ending at bar ``i``.
+            g = avg_gain[i - 1]
+            losses_i = avg_loss[i - 1]
             if g is None or losses_i is None:
                 continue
             if losses_i == ZERO and g == ZERO:
