@@ -55,8 +55,8 @@ Copy-Item .env.example .env -Force
 `ALLOW_LIVE=false`, and a preset session secret. Dashboard login: user `admin`,
 password `1234`.
 
-The Binance keys are still placeholders, so the dashboard and PAPER book run but exchange
-calls that need a key will fail. Add your **demo/testnet** `BINANCE_API_KEY` /
+The Binance keys are blank on purpose, so the PAPER book runs and the LIVE book is simply
+not created (the log says so). Add your **demo/testnet** `BINANCE_API_KEY` /
 `BINANCE_API_SECRET` later with `notepad .env`. If your router uses a different model name,
 set `OPENAI_MODEL` too.
 
