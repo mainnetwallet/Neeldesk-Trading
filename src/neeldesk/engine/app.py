@@ -364,14 +364,32 @@ class EngineRuntime:
             return
         try:
             self.llm = OpenAIClient(self.settings)
-            self.meetings = MeetingRunner(
-                self.llm,
+            common = dict(
                 validator=self.validator,
                 news_provider_configured=self.settings.news_configured,
                 activity=self.agent_activity,
                 retry_policy=RetryPolicy.from_settings(self.settings),
             )
-            logger.info("AI meeting layer ready (model %s)", self.settings.openai_model)
+            if self.settings.meeting_mode == "dynamic":
+                from neeldesk.agents.dynamic import DynamicMeetingRunner
+
+                self.meetings = DynamicMeetingRunner(
+                    self.llm,
+                    max_parallel=self.settings.meeting_max_parallel,
+                    max_calls=self.settings.meeting_max_calls,
+                    max_ask_depth=self.settings.meeting_max_ask_depth,
+                    max_chair_rounds=self.settings.meeting_chair_rounds,
+                    early_exit_no_trade=self.settings.meeting_early_exit,
+                    disabled_roles=self.settings.meeting_disabled_agent_list,
+                    **common,
+                )
+            else:
+                self.meetings = MeetingRunner(self.llm, **common)
+            logger.info(
+                "AI meeting layer ready (model %s, %s meetings)",
+                self.settings.openai_model,
+                self.settings.meeting_mode,
+            )
         except Exception as exc:
             logger.error("Could not construct the AI meeting layer: %s", exc)
             self.llm = None

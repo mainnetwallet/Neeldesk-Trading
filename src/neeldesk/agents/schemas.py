@@ -409,6 +409,71 @@ class HeadTraderPlan(TradePlan):
 
 
 # --------------------------------------------------------------------------
+# Dynamic desk: teammate asks, on-demand replies and the chair's decision
+# --------------------------------------------------------------------------
+
+#: Roles a teammate may ask during a dynamic meeting.  The Scanner works before the
+#: meeting and the Critic is a gate that only code opens, so neither can be asked.
+AskRole = Literal[
+    "technical",
+    "orderflow",
+    "derivatives",
+    "news",
+    "bull",
+    "bear",
+    "head_trader",
+    "position_manager",
+    "reviewer",
+]
+
+
+class AgentAsk(StrictModel):
+    """One agent asking a teammate to answer something or do a piece of work."""
+
+    to: AskRole = Field(description="The teammate who should do this, taken from the roster")
+    task: str = Field(
+        min_length=1,
+        max_length=600,
+        description="What you need, written so the teammate can do it without seeing your reply",
+    )
+    why: str = Field(default="", max_length=300, description="How the answer changes your conclusion")
+
+
+class AgentReply(StrictModel):
+    """A teammate's on-demand answer to an :class:`AgentAsk`."""
+
+    role: AskRole
+    status: Literal["DONE", "CANNOT_DO", "NO_DATA"] = "DONE"
+    answer: str = Field(min_length=1, max_length=3000)
+    cited_fields: list[str] = Field(default_factory=list, max_length=20)
+    confidence: Confidence = 0.5
+    asks: list[AgentAsk] = Field(
+        default_factory=list,
+        max_length=2,
+        description="Only if you cannot answer without a third teammate; usually empty",
+    )
+
+
+class DynAnalystReport(AnalystReport):
+    """An analyst's first report in a dynamic meeting: the report plus any asks."""
+
+    asks: list[AgentAsk] = Field(
+        default_factory=list,
+        max_length=3,
+        description="Teammates whose answer would change your pre_vote; usually empty",
+    )
+
+
+class ChairDecision(StrictModel):
+    """The Head Trader chairing a dynamic meeting: vote now, consult, or stop."""
+
+    role: Literal["head_trader"] = "head_trader"
+    action: Literal["VOTE_NOW", "CONSULT", "NO_TRADE"]
+    reason: str = Field(min_length=1, max_length=1500)
+    asks: list[AgentAsk] = Field(default_factory=list, max_length=4)
+
+
+# --------------------------------------------------------------------------
 # Registry used by the LLM client and the meeting orchestrator
 # --------------------------------------------------------------------------
 
@@ -475,6 +540,20 @@ SCHEMA_BY_USAGE: dict[str, type[StrictModel]] = {
     "reviewer": ReviewerObservation,
     "reviewer:history": HistoryReport,
     "reviewer:observation": ReviewerObservation,
+    # -- dynamic desk ------------------------------------------------------
+    "technical:dynreport": DynAnalystReport,
+    "orderflow:dynreport": DynAnalystReport,
+    "derivatives:dynreport": DynAnalystReport,
+    "head_trader:chair": ChairDecision,
+    "technical:consult": AgentReply,
+    "orderflow:consult": AgentReply,
+    "derivatives:consult": AgentReply,
+    "news:consult": AgentReply,
+    "bull:consult": AgentReply,
+    "bear:consult": AgentReply,
+    "head_trader:consult": AgentReply,
+    "position_manager:consult": AgentReply,
+    "reviewer:consult": AgentReply,
 }
 
 VOTING_ROLES: tuple[str, ...] = ("technical", "orderflow", "derivatives", "head_trader")
@@ -507,8 +586,11 @@ def _make_strict(schema: dict[str, Any]) -> dict[str, Any]:
     object and every property listed in ``required``.
     """
     schema = dict(schema)
-    schema.pop("$defs", None)
+    # Collect the definitions BEFORE removing them from the root: Pydantic keeps every
+    # nested model (trigger, take_profits items, asks items ...) under ``$defs``, and a
+    # ``$ref`` whose definition is gone would be sent to the model as an empty ``{}``.
     defs = _collect_defs(schema)
+    schema.pop("$defs", None)
 
     def walk(node: Any) -> Any:
         if isinstance(node, dict):
@@ -554,7 +636,12 @@ __all__ = [
     "ADVISORY_ROLES",
     "AGENT_SCHEMAS",
     "SCHEMA_BY_USAGE",
+    "AgentAsk",
+    "AgentReply",
     "AnalystReport",
+    "AskRole",
+    "ChairDecision",
+    "DynAnalystReport",
     "Confidence",
     "CriticReview",
     "DebateTurn",
