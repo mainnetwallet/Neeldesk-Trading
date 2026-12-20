@@ -283,6 +283,8 @@ jobs:
           NEELDESK_ENV: test
         run: |
           set -euo pipefail
+          exec 2> >(tee "$RUNNER_TEMP/step.err" >&2)
+          trap 'sleep 2; bash scripts/annotate_pytest_failures.sh "$RUNNER_TEMP/step.err"' ERR
           # Prepend src so the checkout is used even when the package is installed.
           # `pip install -e ".[dev]"` also makes this work without PYTHONPATH.
           export PYTHONPATH="$PWD/src${PYTHONPATH:+:$PYTHONPATH}"
@@ -452,6 +454,8 @@ jobs:
           BACKUP_DIR: ${{ github.workspace }}/ci-backups
         run: |
           set -euo pipefail
+          exec 2> >(tee "$RUNNER_TEMP/step.err" >&2)
+          trap 'sleep 2; bash scripts/annotate_pytest_failures.sh "$RUNNER_TEMP/step.err"' ERR
           python -m neeldesk.cli migrate --json > /tmp/migrate.json
           python - <<'PY'
           import json

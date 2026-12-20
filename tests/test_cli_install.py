@@ -199,3 +199,19 @@ def test_pg_tool_env_never_sets_an_empty_pgservice(monkeypatch) -> None:
     assert "PGSERVICE" not in env
     assert "PGSERVICEFILE" not in env
     assert env["PGPASSWORD"] == "p@ss"
+
+
+def test_help_survives_a_legacy_codepage_stream() -> None:
+    """Windows CI redirects stdout to a cp1252 file; `--help` has non-cp1252 glyphs."""
+    env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "PYTHONUTF8")}
+    env["PYTHONPATH"] = str(REPO_ROOT / "src")
+    env["PYTHONIOENCODING"] = "cp1252"
+    result = subprocess.run(
+        [sys.executable, "-m", "neeldesk.cli", "--help"],
+        capture_output=True,
+        env=env,
+        cwd=str(REPO_ROOT),
+        timeout=120,
+    )
+    assert result.returncode == 0, result.stderr.decode("utf-8", "replace")
+    assert b"UnicodeEncodeError" not in result.stderr

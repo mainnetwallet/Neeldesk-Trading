@@ -3167,8 +3167,28 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _make_streams_tolerant() -> None:
+    """Keep non-ASCII output from crashing the CLI on a legacy code page.
+
+    ``--help`` contains characters (an em dash, the circled S in "USD-M") that a
+    cp1252 Windows pipe or redirected file cannot encode; ``print`` would then raise
+    ``UnicodeEncodeError`` before any command ran.  Substituting ``?`` is always
+    better than aborting.  The launchers also export PYTHONUTF8=1, which makes this
+    a no-op for them.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:
+            continue
+        try:
+            reconfigure(errors="replace")
+        except (OSError, ValueError):  # pragma: no cover - closed/odd stream
+            pass
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI entry point.  Returns the process exit code."""
+    _make_streams_tolerant()
     parser = build_parser()
     args = parser.parse_args(list(argv) if argv is not None else None)
 
