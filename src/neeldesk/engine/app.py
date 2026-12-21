@@ -842,6 +842,7 @@ class EngineRuntime:
             "leverage_bracket_max": self._bracket_max.get(symbol),
             "setup": signal,
             **self._market_summary(symbol),
+            **(await self._higher_timeframe_summary(symbol)),
             **self._orderflow_summary(symbol),
             **(await self._derivatives_summary(symbol)),
             **self._direction_context(signal),
@@ -885,6 +886,53 @@ class EngineRuntime:
             logger.debug("Indicator summary failed for %s", symbol, exc_info=True)
         if len(bars) < 30:
             out["data_note"] = f"Only {len(bars)} 15m candles of history are available."
+        return out
+
+    async def _ensure_history(self, symbol: str, timeframe: str, *, min_bars: int, limit: int) -> list[Any]:
+        """Candle history for a timeframe the WebSocket does not stream (REST, refreshed ~10 min)."""
+        lock = self._backfill_locks.setdefault((symbol, timeframe), asyncio.Lock())
+        async with lock:
+            bars = self._bars_for(symbol, timeframe)
+            last = self._backfilled_at.get((symbol, timeframe))
+            age = None if last is None else time.monotonic() - last
+            if (len(bars) < min_bars and (age is None or age > 30)) or (age is not None and age > 600):
+                await self._backfill_candles(symbol, timeframe, limit=limit)
+            return self._bars_for(symbol, timeframe)
+
+    async def _higher_timeframe_summary(self, symbol: str) -> dict[str, Any]:
+        """1h and 4h candles (compact rows) plus EMA20/ATR14, so the analysts can read the bigger picture."""
+        out: dict[str, Any] = {}
+        notes: list[str] = []
+        spec = (("1h", 24), ("4h", 20))
+        results = await asyncio.gather(
+            *(self._ensure_history(symbol, tf, min_bars=30, limit=120) for tf, _n in spec),
+            return_exceptions=True,
+        )
+        for (tf, rows), bars in zip(spec, results, strict=True):
+            if isinstance(bars, BaseException) or not bars:
+                notes.append(f"No {tf} candle history is available (REST unreachable or empty).")
+                continue
+            out[f"candles_{tf}"] = [
+                [b.time.isoformat(), format(b.open, "f"), format(b.high, "f"), format(b.low, "f"),
+                 format(b.close, "f"), format(b.volume, "f")]
+                for b in bars[-rows:]
+            ]
+            try:
+                from neeldesk.data.indicators import atr as atr_series
+                from neeldesk.data.indicators import ema as ema_series
+
+                if len(bars) >= 20:
+                    ema20 = next((v for v in reversed(ema_series([b.close for b in bars], 20)) if v is not None), None)
+                    out[f"ema20_{tf}"] = format(ema20, "f") if ema20 is not None else None
+                if len(bars) >= 15:
+                    atr14 = next((v for v in reversed(atr_series(bars, 14)) if v is not None), None)
+                    out[f"atr14_{tf}"] = format(atr14, "f") if atr14 is not None else None
+            except Exception:
+                logger.debug("%s indicator summary failed for %s", tf, symbol, exc_info=True)
+        if out:
+            out["candle_columns"] = "[time, open, high, low, close, volume]; the last row may still be forming"
+        if notes:
+            out["higher_timeframe_note"] = " ".join(notes)
         return out
 
     @staticmethod

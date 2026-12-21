@@ -334,3 +334,34 @@ async def test_filters_recover_in_place_after_a_failed_startup_load(runtime_sett
     runtime.rest = Rest()
     await runtime._load_symbol_filters()
     assert runtime.filters is held and set(held) == set(saved)
+
+
+@pytest.mark.asyncio
+async def test_meeting_context_carries_1h_and_4h_candles(runtime_settings):  # noqa: F811
+    from datetime import UTC, datetime, timedelta
+    from decimal import Decimal
+    from types import SimpleNamespace
+
+    runtime = await build_runtime(runtime_settings)
+    symbol = next(iter(runtime.filters))
+    runtime.loop.marks[symbol] = Decimal("100")
+    t0 = datetime(2026, 1, 1, tzinfo=UTC)
+    seen: list[str] = []
+
+    class Rest:
+        async def get_klines(self, symbol, interval, *, limit=300, **_):
+            seen.append(interval)
+            step = {"1h": 60, "4h": 240}.get(interval, 15)
+            return [
+                SimpleNamespace(open_time=t0 + timedelta(minutes=step * i), open=Decimal(100 + i), high=Decimal(102 + i),
+                                low=Decimal(99 + i), close=Decimal(101 + i), volume=Decimal(1), quote_volume=Decimal(1),
+                                trades=1, closed=True)
+                for i in range(40)
+            ]
+
+    runtime.rest = Rest()
+    context = await runtime._build_context(symbol, {"symbol": symbol, "direction": "LONG"})
+    assert context is not None
+    assert len(context["candles_1h"]) == 24 and len(context["candles_4h"]) == 20
+    assert "ema20_1h" in context and "atr14_4h" in context
+    assert sorted(seen) == ["1h", "4h"]
