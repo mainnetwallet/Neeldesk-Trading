@@ -172,6 +172,7 @@ class EngineRuntime:
         self._candles: dict[tuple[str, str], list[Any]] = {}
         #: Last REST backfill time per ``(symbol, timeframe)`` (monotonic seconds).
         self._backfilled_at: dict[tuple[str, str], float] = {}
+        self._backfill_locks: dict[tuple[str, str], asyncio.Lock] = {}
         #: Scanner state: last meeting start per symbol and the running meeting tasks.
         self._last_scan_meeting: dict[str, float] = {}
         #: Last time each "book unavailable" warning was logged (see _log_book_unavailable).
@@ -358,11 +359,15 @@ class EngineRuntime:
             await self.rest.sync_time()
             info = await self.rest.get_exchange_info()
             if isinstance(info, dict):
-                self.filters = {
+                loaded = {
                     symbol: spec
                     for symbol, spec in info.items()
                     if getattr(spec, "is_tradable", False)
                 }
+                if loaded:
+                    # In place: the fast loop and the LIVE executor hold this same dict object.
+                    self.filters.clear()
+                    self.filters.update(loaded)
             self.health.symbols_loaded = len(self.filters)
             logger.info("Loaded %d tradable symbol filter(s)", len(self.filters))
         except Exception as exc:
@@ -524,6 +529,10 @@ class EngineRuntime:
         """Keep the routed market-data connections alive and feed the bus."""
         assert self.ws is not None
         try:
+            # With no symbols there is nothing to subscribe to, and ws.start() would spawn no
+            # connection at all: wait for the filter retry job to load the universe first.
+            while not self.filters and not self.stopping.is_set():
+                await asyncio.sleep(5)
             # subscribe() is synchronous (awaiting its list result raised a TypeError that
             # suppress() hid) and must run BEFORE start(): start() only spawns a connection
             # task for categories that already hold streams.
@@ -659,9 +668,15 @@ class EngineRuntime:
                     logger.warning("Periodic reconciliation failed for %s: %s", book.value, exc)
 
     async def _job_filter_refresh(self) -> None:
-        """Refresh exchange filters at least daily (spec section 8.1)."""
+        """Refresh exchange filters at least daily (spec section 8.1).
+
+        While the set is empty (REST was unreachable at start-up) retry every 30 seconds, so the
+        desk recovers by itself as soon as the exchange becomes reachable.
+        """
         while not self.stopping.is_set():
-            await asyncio.sleep(6 * 3600)
+            await asyncio.sleep(30 if not self.filters else 6 * 3600)
+            if self.stopping.is_set():
+                return
             try:
                 await self._load_symbol_filters()
                 for executor in self.executors.values():
@@ -1446,6 +1461,8 @@ class EngineRuntime:
     async def _job_backfill(self) -> None:
         """Warm the 15m history so the detectors and the chart have data at start-up."""
         await asyncio.sleep(3)
+        while not self.filters and not self.stopping.is_set():
+            await asyncio.sleep(5)
         for symbol in list(self.filters)[: self.settings.universe_size]:
             if self.stopping.is_set():
                 return
@@ -1589,16 +1606,22 @@ class EngineRuntime:
     ) -> dict[str, Any] | None:
         if before is not None:
             return await self._older_chart_payload(symbol, timeframe, limit, before)
-        bars = self._bars_for(symbol, timeframe)
         # Only 15m is streamed over the WebSocket; every other timeframe (and any empty
         # history) is filled over REST on demand and refreshed at most every 20 seconds.
-        last = self._backfilled_at.get((symbol, timeframe))
-        stale = last is None or (time.monotonic() - last) > (300 if timeframe == "15m" else 20)
-        # A 15m history of a single live bar (the WS started before the warm-up backfill) must
-        # also be filled over REST, or the chart shows one candle.
-        thin = len(bars) < min(limit, 150)
-        if not bars or thin or (timeframe != "15m" and stale):
-            if last is None or stale:
+        # One backfill at a time per series: a second request that arrives while the first is
+        # still fetching waits for it instead of seeing "just backfilled, still empty" -> None.
+        lock = self._backfill_locks.setdefault((symbol, timeframe), asyncio.Lock())
+        async with lock:
+            bars = self._bars_for(symbol, timeframe)
+            last = self._backfilled_at.get((symbol, timeframe))
+            age = None if last is None else time.monotonic() - last
+            stale = age is None or age > (300 if timeframe == "15m" else 20)
+            # A 15m history of a single live bar (the WS started before the warm-up backfill)
+            # must also be filled over REST, or the chart shows one candle.
+            thin = len(bars) < min(limit, 150)
+            # An empty history is retried after 5 seconds, not after the 20/300 s refresh age.
+            empty_retry = not bars and (age is None or age > 5)
+            if empty_retry or ((thin or timeframe != "15m") and stale):
                 await self._backfill_candles(symbol, timeframe, limit=max(300, min(limit, 1000)))
                 bars = self._bars_for(symbol, timeframe)
         if not bars:

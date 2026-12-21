@@ -282,3 +282,55 @@ async def test_demo_host_skips_futures_data_endpoints_and_says_why(runtime_setti
         "open_interest_hist", "global_long_short_accounts", "top_long_short_positions", "taker_buy_sell",
     }
     assert "not a market signal" in d["note"] and d["funding_rate"] == "0.00010000"
+
+
+@pytest.mark.asyncio
+async def test_concurrent_chart_requests_share_one_backfill(runtime_settings):  # noqa: F811
+    """A second request during an in-flight backfill must wait for it, not return 'no candles'."""
+    import asyncio
+    from datetime import UTC, datetime, timedelta
+    from decimal import Decimal
+    from types import SimpleNamespace
+
+    runtime = await build_runtime(runtime_settings)
+    symbol = next(iter(runtime.filters))
+    t0 = datetime(2026, 1, 1, tzinfo=UTC)
+
+    class SlowRest:
+        calls = 0
+
+        async def get_klines(self, symbol, interval, *, limit=300, **_):
+            SlowRest.calls += 1
+            await asyncio.sleep(0.2)
+            return [
+                SimpleNamespace(open_time=t0 + timedelta(minutes=15 * i), open=Decimal(100), high=Decimal(101),
+                                low=Decimal(99), close=Decimal(100), volume=Decimal(1), quote_volume=Decimal(1),
+                                trades=1, closed=True)
+                for i in range(5)
+            ]
+
+    runtime.rest = SlowRest()
+    first, second = await asyncio.gather(
+        runtime.chart_payload(symbol, "1h", 300), runtime.chart_payload(symbol, "1h", 300)
+    )
+    assert first is not None and second is not None
+    assert SlowRest.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_filters_recover_in_place_after_a_failed_startup_load(runtime_settings):  # noqa: F811
+    runtime = await build_runtime(runtime_settings)
+    held = runtime.filters  # the fast loop / LIVE executor keep a reference to this dict
+    saved = dict(held)
+    held.clear()
+
+    class Rest:
+        async def sync_time(self):
+            return None
+
+        async def get_exchange_info(self):
+            return saved
+
+    runtime.rest = Rest()
+    await runtime._load_symbol_filters()
+    assert runtime.filters is held and set(held) == set(saved)
