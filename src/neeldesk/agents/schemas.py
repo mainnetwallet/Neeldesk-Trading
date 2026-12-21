@@ -26,9 +26,16 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, get_args
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 
 from neeldesk.config import Direction, Regime, SetupId, TriggerType
 from neeldesk.money import to_decimal
@@ -41,10 +48,66 @@ Vote = Literal["LONG", "SHORT", "NO_TRADE"]
 Confidence = Annotated[float, Field(ge=0.0, le=1.0)]
 
 
+def _is_empty(value: Any) -> bool:
+    return value is None or value == "" or value == [] or value == {}
+
+
+def _is_str_annotation(annotation: Any) -> bool:
+    if annotation is str:
+        return True
+    args = set(get_args(annotation))
+    return bool(args) and args <= {str, type(None)} and str in args
+
+
+def _max_length(info: Any) -> int | None:
+    for meta in getattr(info, "metadata", ()):
+        limit = getattr(meta, "max_length", None)
+        if isinstance(limit, int):
+            return limit
+    return None
+
+
+def _fit_field(info: Any, value: Any) -> Any:
+    """Repair a harmless slip in one field value; anything else is left to fail."""
+    if isinstance(value, (bool, int, float)) and _is_str_annotation(info.annotation):
+        value = str(value)
+    limit = _max_length(info)
+    if limit is not None and isinstance(value, (str, list)) and len(value) > limit:
+        value = value[:limit]
+    return value
+
+
 class StrictModel(BaseModel):
-    """Base for every schema sent to the model with ``strict: true``."""
+    """Base for every schema sent to the model with ``strict: true``.
+
+    The JSON Schema stays strict, but the validation of what comes back forgives
+    slips that carry no information, because rejecting a whole analyst report over
+    them wastes a model call and often the whole meeting:
+
+    * a stray key whose value is empty (``"asks": []``) is dropped;
+    * a number or boolean where the schema wants text becomes its text;
+    * a string or list longer than its declared maximum is cut to the maximum.
+
+    A stray key with real content, a missing field or a wrong enum still fails.
+    """
 
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _forgive_harmless_slips(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        fields = cls.model_fields
+        cleaned: dict[Any, Any] = {}
+        for key, value in data.items():
+            info = fields.get(key)
+            if info is None:
+                if not _is_empty(value):
+                    cleaned[key] = value
+                continue
+            cleaned[key] = _fit_field(info, value)
+        return cleaned
 
 
 def _dec(value: Any) -> Any:
@@ -75,7 +138,10 @@ class Trigger(StrictModel):
 
     @field_validator("price", mode="before")
     @classmethod
-    def _price_dec(cls, value: Any) -> Any:
+    def _price_dec(cls, value: Any, info: ValidationInfo) -> Any:
+        # A MARKET trigger ignores its price, and models often leave it blank.
+        if isinstance(value, str) and not value.strip() and info.data.get("type") == TriggerType.MARKET:
+            return Decimal(0)
         return _dec(value)
 
     @model_validator(mode="after")
