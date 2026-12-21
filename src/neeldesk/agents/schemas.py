@@ -67,6 +67,21 @@ def _max_length(info: Any) -> int | None:
     return None
 
 
+def _decorates_known_field(key: Any, fields: dict[str, Any], data: dict[Any, Any]) -> bool:
+    """Whether ``key`` is a known field's name plus a suffix, e.g. ``why1`` for ``why``.
+
+    Only when that field is already in the reply or is optional: a suffixed key must never
+    be accepted in place of a required field the reply left out (``stop_loss_price``
+    without ``stop_loss`` still fails).
+    """
+    if not isinstance(key, str):
+        return False
+    for name, info in fields.items():
+        if len(key) > len(name) and key.startswith(name) and (name in data or not info.is_required()):
+            return True
+    return False
+
+
 def _fit_field(info: Any, value: Any) -> Any:
     """Repair a harmless slip in one field value; anything else is left to fail."""
     if isinstance(value, (bool, int, float)) and _is_str_annotation(info.annotation):
@@ -88,6 +103,10 @@ class StrictModel(BaseModel):
     * a number or boolean where the schema wants text becomes its text;
     * a string or list longer than its declared maximum is cut to the maximum.
 
+    * a stray key that only decorates a field the reply already gave (``why1`` next to
+      ``why``, ``data_quality_concern_sources`` next to ``data_quality_concern``) is
+      dropped, as long as it cannot stand in for a missing required field.
+
     A stray key with real content, a missing field or a wrong enum still fails.
     """
 
@@ -103,7 +122,7 @@ class StrictModel(BaseModel):
         for key, value in data.items():
             info = fields.get(key)
             if info is None:
-                if not _is_empty(value):
+                if not _is_empty(value) and not _decorates_known_field(key, fields, data):
                     cleaned[key] = value
                 continue
             cleaned[key] = _fit_field(info, value)

@@ -228,7 +228,7 @@ class Settings(BaseSettings):
     openai_base_url: str = Field(default="https://api.openai.com/v1", alias="OPENAI_BASE_URL")
     openai_model: str = Field(default="gpt-6.3-astra", alias="OPENAI_MODEL")
     openai_fallback_model: str = Field(default="", alias="OPENAI_FALLBACK_MODEL")
-    meeting_deadline_seconds: int = Field(default=600, alias="MEETING_DEADLINE_SECONDS")
+    meeting_deadline_seconds: int = Field(default=1200, alias="MEETING_DEADLINE_SECONDS")
     ai_max_concurrency: int = Field(default=6, alias="AI_MAX_CONCURRENCY")
     ai_schema_failure_breaker_threshold: int = Field(
         default=5, alias="AI_SCHEMA_FAILURE_BREAKER_THRESHOLD"

@@ -66,3 +66,22 @@ def test_blank_market_trigger_price_becomes_zero() -> None:
     assert trig.price == Decimal(0)
     with pytest.raises(ValidationError):
         Trigger.model_validate({"type": "LIMIT", "timeframe": "15m", "price": ""})
+
+
+def test_suffixed_decoration_of_a_given_or_optional_field_is_dropped() -> None:
+    ask = AgentAsk.model_validate({"to": "news", "task": "t", "why": "w", "why1": "also w"})
+    assert ask.why == "w"
+    # `why` is optional, so a stray `why1` alone is harmless too.
+    assert AgentAsk.model_validate({"to": "news", "task": "t", "why1": "x"}).why == ""
+    report = AnalystReport.model_validate(
+        {**BASE, "data_quality_concern": "d", "data_quality_concern_sources": ["a"]}
+    )
+    assert report.data_quality_concern == "d"
+
+
+def test_suffixed_key_cannot_stand_in_for_a_missing_required_field() -> None:
+    with pytest.raises(ValidationError):
+        AgentAsk.model_validate({"to": "news", "tasks": "t"})
+    with pytest.raises(ValidationError):
+        AnalystReport.model_validate({"role": "technical", "summary_text": "s",
+                                      "pre_vote": "SHORT", "confidence": 0.5})
