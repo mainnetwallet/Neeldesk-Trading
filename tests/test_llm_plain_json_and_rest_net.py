@@ -48,3 +48,20 @@ async def test_falls_back_to_plain_json_when_response_format_is_rejected(setting
 def test_rest_client_builds_with_ipv4_only_and_connect_timeout(settings):
     rest = BinanceFuturesRest(settings)
     assert rest._client.timeout.connect >= 10.0
+
+
+def test_short_connect_timeout_is_honoured_not_raised_to_the_read_timeout(settings):
+    rest = BinanceFuturesRest(settings.model_copy(update={"binance_rest_connect_timeout": 4.0}))
+    assert rest._client.timeout.connect == 4.0
+
+
+def test_rest_keepalive_and_attempts_come_from_settings(settings):
+    custom = settings.model_copy(
+        update={"binance_rest_keepalive_seconds": 45.0, "binance_rest_max_attempts": 7}
+    )
+    rest = BinanceFuturesRest(custom)
+    assert rest.max_attempts == 7
+    pool = rest._client._transport._pool
+    assert pool._keepalive_expiry == 45.0
+    # An explicit argument still wins over the setting.
+    assert BinanceFuturesRest(custom, max_attempts=2).max_attempts == 2

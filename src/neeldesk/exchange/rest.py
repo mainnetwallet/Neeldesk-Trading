@@ -475,13 +475,15 @@ class BinanceFuturesRest:
         guard: HostGuard | None = None,
         client: httpx.AsyncClient | None = None,
         *,
-        max_attempts: int = DEFAULT_MAX_ATTEMPTS,
+        max_attempts: int | None = None,
         timeout: float = 10.0,
         sleep: Any = None,
         rng: random.Random | None = None,
     ) -> None:
         self.settings = settings
         self.guard = guard if guard is not None else get_guard()
+        if max_attempts is None:
+            max_attempts = int(getattr(settings, "binance_rest_max_attempts", DEFAULT_MAX_ATTEMPTS))
         self.max_attempts = max(1, int(max_attempts))
         self.timeout = float(timeout)
         self._sleep = sleep if sleep is not None else asyncio.sleep
@@ -528,11 +530,15 @@ class BinanceFuturesRest:
         transport = httpx.AsyncHTTPTransport(
             local_address="0.0.0.0" if ipv4_only else None,  # noqa: S104 - bind choice, not a listener
             proxy=proxy,
-            limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
+            limits=httpx.Limits(
+                max_connections=20,
+                max_keepalive_connections=10,
+                keepalive_expiry=float(getattr(settings, "binance_rest_keepalive_seconds", 30.0)),
+            ),
         )
         return httpx.AsyncClient(
             transport=transport,
-            timeout=httpx.Timeout(self.timeout, connect=max(connect, self.timeout)),
+            timeout=httpx.Timeout(self.timeout, connect=connect),
             headers={"User-Agent": "neeldesk/1.0 (+binance-usdm)"},
         )
 

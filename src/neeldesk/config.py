@@ -215,6 +215,13 @@ class Settings(BaseSettings):
     binance_rest_ipv4_only: bool = Field(default=True, alias="BINANCE_REST_IPV4_ONLY")
     binance_rest_proxy: str = Field(default="", alias="BINANCE_REST_PROXY")
     binance_rest_connect_timeout: float = Field(default=20.0, alias="BINANCE_REST_CONNECT_TIMEOUT")
+    # How long an idle REST connection is kept for reuse.  A new connection is the step that
+    # fails on a flaky link, so keeping one alive avoids most failures.
+    binance_rest_keepalive_seconds: float = Field(
+        default=30.0, alias="BINANCE_REST_KEEPALIVE_SECONDS", ge=1.0, le=600.0
+    )
+    # Tries per REST request (first try plus retries) when the connection itself fails.
+    binance_rest_max_attempts: int = Field(default=4, alias="BINANCE_REST_MAX_ATTEMPTS", ge=1, le=12)
 
     # -- 4. AI -------------------------------------------------------------
     openai_api_key: str = Field(default="", alias="OPENAI_API_KEY")
