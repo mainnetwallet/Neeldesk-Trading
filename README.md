@@ -116,6 +116,10 @@ must set before `start`:
 Optional: `NEWS_PROVIDER` (RSS list or API key), `TELEGRAM_BOT_TOKEN` +
 `TELEGRAM_ALLOWED_CHAT_IDS`, `DISPLAY_TZ`.
 
+### PAPER trading behaviour
+
+Out of the box (`ALLOW_LIVE=false`) PAPER reads **real Binance public market data** (read-only, no key) with simulated fills, and uses an exploratory meeting policy: the Head Trader plus one analyst is enough, and analysts with no data abstain. LIVE is always strict, and an exploratory plan is never sent to LIVE. Set `PAPER_MEETING_POLICY=strict` or `MARKET_DATA_SOURCE=exchange` in `.env` for the old behaviour. Details: `AGENTS.md` section 8.
+
 ### Enabling LIVE
 
 LIVE requires **all** of the following, and the UI tells you exactly which one is missing:

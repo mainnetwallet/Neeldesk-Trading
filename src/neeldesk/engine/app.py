@@ -104,6 +104,8 @@ class RuntimeHealth:
     symbols_loaded: int = 0
     jobs: dict[str, str] = field(default_factory=dict)
     last_error: str | None = None
+    #: ``exchange``: the configured endpoints.  ``mainnet-public``: real read-only market data.
+    market_data_source: str = "exchange"
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -113,6 +115,7 @@ class RuntimeHealth:
             "symbols_loaded": self.symbols_loaded,
             "jobs": dict(self.jobs),
             "last_error": self.last_error,
+            "market_data_source": self.market_data_source,
         }
 
 
@@ -147,6 +150,8 @@ class EngineRuntime:
         self.risk = RiskGovernor(RiskLimits.from_settings(self.settings))
         self.executors: dict[Book, Executor] = {}
         self.rest: Any | None = None
+        #: Read-only client for real public market data (demo PAPER); ``None`` when not in use.
+        self._public_rest: Any | None = None
         self.ws: Any | None = None
         self.llm: Any | None = None
         self.meetings: Any | None = None
@@ -188,6 +193,11 @@ class EngineRuntime:
         self._started = False
         self.loop_task: asyncio.Task[None] | None = None
 
+    @property
+    def data_rest(self) -> Any | None:
+        """The client market data is read from.  Orders and account calls never use it."""
+        return self._public_rest if self._public_rest is not None else self.rest
+
     # ------------------------------------------------------------------
     # Assembly
     # ------------------------------------------------------------------
@@ -205,6 +215,7 @@ class EngineRuntime:
         )
 
         self._build_executors()
+        await self._use_public_market_data()
         await self._load_symbol_filters()
         await self._restore_kill_state()
         self._build_loop()
@@ -221,7 +232,7 @@ class EngineRuntime:
 
         if self.ws is not None:
             self._jobs.append(asyncio.create_task(self._job_websockets(), name="job-websockets"))
-        if self.rest is not None:
+        if self.data_rest is not None:
             self._jobs.append(asyncio.create_task(self._job_filter_refresh(), name="job-filters"))
 
         self.health.jobs = {job.get_name(): "running" for job in self._jobs}
@@ -250,9 +261,10 @@ class EngineRuntime:
         if self.llm is not None:
             with contextlib.suppress(Exception):
                 await self.llm.aclose()
-        if self.rest is not None:
-            with contextlib.suppress(Exception):
-                await self.rest.aclose()
+        for client in (self._public_rest, self.rest):
+            if client is not None:
+                with contextlib.suppress(Exception):
+                    await client.aclose()
         logger.info("Engine stopped")
 
     # -- component construction ----------------------------------------
@@ -336,9 +348,54 @@ class EngineRuntime:
         except Exception as exc:
             logger.warning("LIVE executor unavailable (%s)", exc)
 
+    async def _use_public_market_data(self) -> None:
+        """Demo PAPER: read the real market through a client that cannot send orders.
+
+        Checked once at start-up.  If the public hosts are unreachable (blocked network or
+        region) the demo exchange's data is used instead, and the log says so.
+        """
+        if not self.settings.wants_public_market_data:
+            return
+        rest: Any | None = None
+        try:
+            from neeldesk.exchange.public_data import PublicDataGuard, public_data_settings
+            from neeldesk.exchange.rest import BinanceFuturesRest
+            from neeldesk.exchange.ws import RoutedWebSocketManager
+
+            public = public_data_settings(self.settings)
+            guard = PublicDataGuard()
+            rest = BinanceFuturesRest(public, guard=guard)
+            await asyncio.wait_for(rest.get_server_time(), timeout=45.0)
+            ws = RoutedWebSocketManager(public, guard=guard, bus=self.bus, rest=rest)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning(
+                "Real market data is unreachable (%s: %s); using the %s exchange's own data. "
+                "Its book is thin, so expect fewer trades.",
+                type(exc).__name__, str(exc) or "no detail", self.settings.neeldesk_env.value,
+            )
+            if rest is not None:
+                with contextlib.suppress(Exception):
+                    await rest.aclose()
+            return
+        self._public_rest = rest
+        self.ws = ws
+        self.health.market_data_source = "mainnet-public"
+        logger.info(
+            "Market data: real Binance public endpoints (read-only). PAPER fills are simulated; "
+            "no order can be sent through this client."
+        )
+
     async def _load_symbol_filters(self) -> None:
         """Load ``exchangeInfo`` and the leverage brackets, cached for validation."""
-        if self.rest is None:
+        if self._public_rest is not None and self.rest is not None:
+            # The account client still needs the clock offset for its signed requests.
+            try:
+                await self.rest.sync_time()
+            except Exception as exc:
+                logger.warning("Could not sync time with the exchange account endpoint: %s", exc)
+        if self.data_rest is None:
             # Offline: derive a minimal filter set from the reference snapshot so the
             # PAPER book can still be exercised without an exchange connection.
             from neeldesk.config import REFERENCE_MIN_ORDER_SNAPSHOT
@@ -358,8 +415,8 @@ class EngineRuntime:
             )
             return
         try:
-            await self.rest.sync_time()
-            info = await self.rest.get_exchange_info()
+            await self.data_rest.sync_time()
+            info = await self.data_rest.get_exchange_info()
             if isinstance(info, dict):
                 loaded = {
                     symbol: spec
@@ -415,6 +472,8 @@ class EngineRuntime:
                 news_provider_configured=self.settings.news_configured,
                 activity=self.agent_activity,
                 retry_policy=RetryPolicy.from_settings(self.settings),
+                paper_policy=self.settings.paper_meeting_policy,
+                paper_min_voters=self.settings.paper_min_voters,
             )
             if self.settings.meeting_mode == "dynamic":
                 from neeldesk.agents.dynamic import DynamicMeetingRunner
@@ -593,14 +652,14 @@ class EngineRuntime:
             return
         while not self.stopping.is_set():
             await asyncio.sleep(60)
-            if self.rest is None or not getattr(paper, "open_positions", None):
+            if self.data_rest is None or not getattr(paper, "open_positions", None):
                 continue
             for symbol in list(paper.open_positions):
                 try:
                     mark = self.loop.marks.get(symbol) if self.loop else None
                     if mark is None:
                         continue
-                    rate = await self.rest.get_funding_rate(symbol)
+                    rate = await self.data_rest.get_funding_rate(symbol)
                     await paper.apply_funding(
                         symbol, funding_rate=to_decimal(rate), mark_price=mark
                     )
@@ -790,6 +849,8 @@ class EngineRuntime:
         context = await self._build_context(symbol, signal)
         if context is None:
             return
+        trading_mode = self._trading_mode()
+        context["trading_mode"] = trading_mode
         from neeldesk.agents.meeting import MeetingRequest
 
         deadline = datetime.now(tz=UTC) + timedelta(seconds=self.settings.meeting_deadline_seconds)
@@ -806,6 +867,7 @@ class EngineRuntime:
             deadline_at=deadline,
             priority=deadline.timestamp(),
             chart_image=None,
+            trading_mode=trading_mode,
         )
         try:
             outcome = await self.meetings.run(request)
@@ -821,11 +883,17 @@ class EngineRuntime:
                     "plan": outcome.plan.to_dict() if outcome.plan else None,
                     "reason": outcome.reason,
                     "status": outcome.status.value,
+                    "paper_only": outcome.paper_only,
                 },
                 key=event_key("meeting", request.meeting_id),
                 source="internal",
             )
         )
+
+    def _trading_mode(self) -> str:
+        """``LIVE`` as soon as the LIVE book is switched on: one decision serves both books."""
+        live = self.executors.get(Book.LIVE)
+        return Book.LIVE.value if live is not None and live.enabled else Book.PAPER.value
 
     async def _build_context(self, symbol: str, signal: dict[str, Any]) -> dict[str, Any] | None:
         """Assemble the timestamped context package for a meeting."""
@@ -968,7 +1036,9 @@ class EngineRuntime:
         }
 
     def _futures_data_supported(self) -> bool:
-        """Whether this environment's REST host serves ``/futures/data/*``."""
+        """Whether the market-data host serves ``/futures/data/*``."""
+        if self._public_rest is not None:
+            return True
         return self.settings.neeldesk_env not in {NeeldeskEnv.DEMO, NeeldeskEnv.TESTNET}
 
     def _orderflow_summary(self, symbol: str) -> dict[str, Any]:
@@ -1034,6 +1104,11 @@ class EngineRuntime:
             }
 
         out["status"] = "OK" if ("book" in out and "tape" in out) else ("PARTIAL" if out else "NO_DATA")
+        if self._public_rest is None and self.settings.neeldesk_env in {NeeldeskEnv.DEMO, NeeldeskEnv.TESTNET}:
+            out["venue_note"] = (
+                "This is the demo exchange's book and tape. Its size is not representative of the "
+                "real market, so thinness here is not a market signal."
+            )
         out["limits"] = [
             "Only the best bid/ask is streamed, so there is no L2 depth ladder.",
             "No forceOrder liquidation stream is subscribed, so liquidation prints are not available.",
@@ -1055,7 +1130,7 @@ class EngineRuntime:
         if cached is not None and now < cached[0]:
             return {"derivatives": dict(cached[1])}
 
-        rest = self.rest
+        rest = self.data_rest
         if rest is None:
             snap: dict[str, Any] = {
                 "status": "NO_DATA",
@@ -1485,13 +1560,13 @@ class EngineRuntime:
 
     async def _backfill_candles(self, symbol: str, timeframe: str, limit: int = 300) -> int:
         """Load recent klines over REST into the in-memory history (best effort)."""
-        if self.rest is None:
+        if self.data_rest is None:
             return 0
         key = (symbol, timeframe)
         self._backfilled_at[key] = time.monotonic()
         try:
             rows = await asyncio.wait_for(
-                self.rest.get_klines(symbol, timeframe, limit=limit), timeout=20.0
+                self.data_rest.get_klines(symbol, timeframe, limit=limit), timeout=20.0
             )
         except asyncio.CancelledError:
             raise
@@ -1626,11 +1701,11 @@ class EngineRuntime:
         """Candles strictly older than ``before`` (REST), for scrolling the chart back in time."""
         page = max(1, min(limit, 1500))
         rows: list[Any] = []
-        if self.rest is not None:
+        if self.data_rest is not None:
             end_ms = int(before.timestamp() * 1000) - 1
             try:
                 rows = await asyncio.wait_for(
-                    self.rest.get_klines(symbol, timeframe, limit=page, end_time=end_ms),
+                    self.data_rest.get_klines(symbol, timeframe, limit=page, end_time=end_ms),
                     timeout=20.0,
                 )
             except asyncio.CancelledError:

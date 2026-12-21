@@ -211,3 +211,12 @@ category of mistake worth avoiding again.
 - **Changes the preflight hash**: the limits are safety-relevant settings, so they are part of `config_hash()`. A stored preflight is invalidated and must be re-run before LIVE can take entries again.
 - **Known gaps**: state is in memory (a restart resets the day and the streak), and the loss streak has no LIVE feed yet.
 
+### D-34: agents know PAPER from LIVE, and PAPER may explore
+- **Defect**: PAPER meetings almost always ended `NO_TRADE`. A demo book is thin, derivatives positioning data was missing, and two such analysts are enough to end a meeting, so the PAPER book produced no evidence.
+- **Decision**: every agent is told the trading mode. `PAPER_MEETING_POLICY=explore` (default) lowers the PAPER quorum to the Head Trader plus one analyst (with more voters for than against), lets an analyst with no data abstain, and tells agents to take a well-defined trade. LIVE is unchanged, and anything not clearly PAPER is treated as LIVE.
+- **Boundary**: a plan made under `explore` carries `paper_only` and `FastLoop._enter_book` refuses it on any other book. Validator, risk governor and Critic gate are untouched.
+- **Changes the preflight hash**: the LIVE mode block is part of every LIVE prompt.
+
+### D-35: real public market data for demo PAPER
+- **Defect**: demo-fapi has an unrepresentative book, serves no `/futures/data/*`, and its prices are not the real market's.
+- **Decision**: with `ALLOW_LIVE=false` in demo/testnet, market data is read from `fapi.binance.com` / `fstream.binance.com`. This is an exception to D-05's per-environment allowlist, kept narrow: a separate guard allows only unsigned `GET` on a fixed path list and the public/market streams, the client holds no credentials, and the process-wide guard and account client are unchanged. Never used with `ALLOW_LIVE=true`, so a demo-exchange LIVE book always sees demo prices. `MARKET_DATA_SOURCE=exchange` turns it off.

@@ -92,6 +92,10 @@ def prompt_fingerprint() -> str:
     # The dynamic desk's teamwork rules and roster shape every agent's behaviour too.
     from neeldesk.agents.roster import roster_fingerprint
 
+    # The trading-mode block every agent is given is part of its prompt too.
+    from neeldesk.agents.policy import LIVE_BRIEF
+
+    digest.update(LIVE_BRIEF.encode("utf-8"))
     digest.update(load_desk_protocol().encode("utf-8"))
     digest.update(roster_fingerprint().encode("utf-8"))
     return digest.hexdigest()

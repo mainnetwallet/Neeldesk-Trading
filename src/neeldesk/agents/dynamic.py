@@ -239,18 +239,20 @@ class DynamicMeetingRunner(MeetingRunner):
             if head_vote is None:
                 outcome.status = MeetingStatus.NO_TRADE
                 outcome.decision = "NO_TRADE"
-                outcome.reason = self._unreachable_reason(votes)
+                outcome.reason = self._unreachable_reason(votes, self._quorum(request.meeting_id))
                 self._add(
                     outcome, "code", MeetingPhase.VOTE, 0,
                     f"quorum unreachable: {outcome.reason}",
                     {"votes": {v.role: v.final_vote for v in votes}},
                 )
                 return
-            decision = self._tally(votes, head_vote)
+            decision = self._tally(votes, head_vote, self._quorum(request.meeting_id))
             outcome.decision = decision
             if decision == "NO_TRADE":
                 outcome.status = MeetingStatus.NO_TRADE
-                outcome.reason = self._no_trade_reason(votes, head_vote)
+                outcome.reason = self._no_trade_reason(
+                    votes, head_vote, self._quorum(request.meeting_id)
+                )
                 self._add(
                     outcome, "code", MeetingPhase.VOTE, 0,
                     f"quorum not reached: {outcome.reason}",
@@ -323,6 +325,9 @@ class DynamicMeetingRunner(MeetingRunner):
     ) -> tuple[dict[str, AnalystReport], dict[str, AnalystReport]] | None:
         images = [request.chart_image] if request.chart_image else None
 
+        self._record_abstentions(request, outcome)
+        roles = [r for r in ANALYSTS if r not in self._abstaining(request.meeting_id)]
+
         async def one(role: str):
             return await self._dcall(
                 desk, request, role=role, usage=f"{role}:dynreport",
@@ -330,23 +335,23 @@ class DynamicMeetingRunner(MeetingRunner):
                 images=images if role in {"technical", "orderflow"} else None,
             )
 
-        results = await asyncio.gather(*(one(r) for r in ANALYSTS), return_exceptions=True)
+        results = await asyncio.gather(*(one(r) for r in roles), return_exceptions=True)
         first: dict[str, DynAnalystReport] = {}
-        for role, value in zip(ANALYSTS, results):
+        for role, value in zip(roles, results):
             if isinstance(value, (asyncio.TimeoutError, asyncio.CancelledError, MeetingCancelledError)):
                 raise value
             if isinstance(value, DynAnalystReport):
                 first[role] = value
             else:
                 logger.warning("Report for %s failed: %s", role, value)
-        if len(first) < len(ANALYSTS):
-            missing = [r for r in ANALYSTS if r not in first]
+        if len(first) < len(roles):
+            missing = [r for r in roles if r not in first]
             outcome.status = MeetingStatus.FAILED
             outcome.reason = f"missing analyst report(s): {', '.join(missing)}"
             return None
 
         initial: dict[str, AnalystReport] = {}
-        for role in ANALYSTS:
+        for role in roles:
             report = first[role]
             initial[role] = report
             outcome.pre_votes.append(
@@ -359,7 +364,7 @@ class DynamicMeetingRunner(MeetingRunner):
         # happens only after every independent report is in, so no analyst's first
         # report is influenced by another's.
         current: dict[str, AnalystReport] = dict(initial)
-        askers = [r for r in ANALYSTS if first[r].asks]
+        askers = [r for r in roles if first[r].asks]
         if askers:
             revised = await asyncio.gather(
                 *(self._refine_report(request, outcome, desk, r, first[r]) for r in askers),
@@ -405,13 +410,15 @@ class DynamicMeetingRunner(MeetingRunner):
         if not self.early_exit_no_trade:
             return False
         flat = [r for r, rep in analysts.items() if rep.pre_vote == "NO_TRADE"]
-        if len(flat) < 2:
+        quorum = self._quorum(outcome.meeting_id)
+        # The Head Trader is one voter, so ``quorum - 1`` analysts must be able to join.
+        if len(analysts) - len(flat) >= quorum - 1:
             return False
         outcome.status = MeetingStatus.NO_TRADE
         outcome.decision = "NO_TRADE"
         outcome.reason = (
             f"{len(flat)} of {len(analysts)} analysts pre-voted NO_TRADE ({', '.join(flat)}); "
-            "a 3-of-4 quorum would need two of them to reverse, so the meeting stops here"
+            f"too few are left for a quorum of {quorum}, so the meeting stops here"
         )
         outcome.skipped.append("chair, debate, votes, plan and critic: analysts pre-voted NO_TRADE")
         self._add(outcome, "code", MeetingPhase.REPORTS, 0, f"early stop: {outcome.reason}")
@@ -500,9 +507,10 @@ class DynamicMeetingRunner(MeetingRunner):
                 build=lambda: vote_prompt(role), mandatory=True,
             )
 
-        results = await asyncio.gather(*(cast(r) for r in ANALYSTS), return_exceptions=True)
+        roles = [r for r in ANALYSTS if r not in self._abstaining(request.meeting_id)]
+        results = await asyncio.gather(*(cast(r) for r in roles), return_exceptions=True)
         votes: list[FinalVote] = []
-        for role, value in zip(ANALYSTS, results):
+        for role, value in zip(roles, results):
             if isinstance(value, (asyncio.TimeoutError, asyncio.CancelledError, MeetingCancelledError)):
                 raise value
             if isinstance(value, FinalVote):
@@ -510,8 +518,8 @@ class DynamicMeetingRunner(MeetingRunner):
                 self._record_vote(outcome, role, value)
             else:
                 logger.warning("Final vote for %s failed: %s", role, value)
-        if len(votes) < len(ANALYSTS):
-            missing = [r for r in ANALYSTS if r not in {v.role for v in votes}]
+        if len(votes) < len(roles):
+            missing = [r for r in roles if r not in {v.role for v in votes}]
             outcome.status = MeetingStatus.FAILED
             outcome.reason = (
                 f"voter(s) {', '.join(missing)} returned no vote; a missing voter means no new plan"
@@ -520,7 +528,7 @@ class DynamicMeetingRunner(MeetingRunner):
 
         # The Head Trader's vote only matters if some direction could still reach the quorum.
         counts = Counter(v.final_vote for v in votes if v.final_vote != "NO_TRADE")
-        if max(counts.values(), default=0) + 1 < self.min_voters:
+        if max(counts.values(), default=0) + 1 < self._quorum(request.meeting_id):
             outcome.skipped.append("head_trader vote: no direction could reach the quorum")
             return votes, None
 
@@ -549,10 +557,10 @@ class DynamicMeetingRunner(MeetingRunner):
              "changed_from_pre_vote": vote.changed_from_pre_vote},
         )
 
-    def _unreachable_reason(self, votes: list[FinalVote]) -> str:
+    def _unreachable_reason(self, votes: list[FinalVote], quorum: int) -> str:
         counts = Counter(v.final_vote for v in votes)
         return (
-            f"no direction reached {self.min_voters} of 4 even before the Head Trader's vote "
+            f"no direction can reach a quorum of {quorum} even with the Head Trader's vote "
             f"(LONG {counts.get('LONG', 0)}, SHORT {counts.get('SHORT', 0)}, "
             f"NO_TRADE {counts.get('NO_TRADE', 0)}); the Head Trader's vote was not requested"
         )

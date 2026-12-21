@@ -260,6 +260,20 @@ class Settings(BaseSettings):
     meeting_chair_rounds: int = Field(default=2, alias="MEETING_CHAIR_ROUNDS", ge=1, le=3)
     #: Stop a meeting early when two analysts already pre-voted NO_TRADE.
     meeting_early_exit: bool = Field(default=True, alias="MEETING_EARLY_EXIT")
+    #: PAPER meetings only.  ``explore``: fewer voters needed, analysts with no data abstain and
+    #: agents are told to take a well-defined trade rather than wait for a perfect one.
+    #: ``strict``: PAPER follows the LIVE rules.  LIVE is always strict.
+    paper_meeting_policy: Literal["explore", "strict"] = Field(
+        default="explore", alias="PAPER_MEETING_POLICY"
+    )
+    #: Voters (including the Head Trader) who must agree in an exploratory PAPER meeting.
+    paper_min_voters: int = Field(default=2, alias="PAPER_MIN_VOTERS", ge=2, le=3)
+    #: Where market data comes from in demo/testnet.  ``auto``: real Binance public data while
+    #: ALLOW_LIVE=false.  ``exchange``: the demo exchange's own data.  ``mainnet``: same as
+    #: auto, also in the test environment.  Never affects where orders go.
+    market_data_source: Literal["auto", "mainnet", "exchange"] = Field(
+        default="auto", alias="MARKET_DATA_SOURCE"
+    )
     #: Comma-separated agents to switch off (Bull, Bear, Reviewer, ...).  Agents that
     #: hold a vote or the veto cannot be switched off.
     meeting_disabled_agents: str = Field(default="", alias="MEETING_DISABLED_AGENTS")
@@ -527,6 +541,17 @@ class Settings(BaseSettings):
         if kind == "api":
             return bool(self.news_api_url)
         return False
+
+    @property
+    def wants_public_market_data(self) -> bool:
+        """Whether to read real public market data instead of the demo exchange's.
+
+        Never with ALLOW_LIVE=true (a demo-exchange LIVE book must see demo prices) and never
+        in prod, whose own data is already the real market.
+        """
+        if self.allow_live or self.market_data_source == "exchange" or self.neeldesk_env.is_production:
+            return False
+        return self.market_data_source == "mainnet" or self.neeldesk_env is not NeeldeskEnv.TEST
 
     @property
     def is_production(self) -> bool:

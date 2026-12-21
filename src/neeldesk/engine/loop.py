@@ -82,6 +82,8 @@ class ArmedPlan:
     leverage: int
     valid_until: datetime
     time_stop_bars: int = 0
+    #: Made under the exploratory PAPER policy: never placed on the LIVE book.
+    paper_only: bool = False
     state: PlanState = PlanState.ARMED
     created_at: datetime = field(default_factory=lambda: datetime.now(tz=UTC))
     #: Per-book lifecycle state, keyed by book.
@@ -500,6 +502,7 @@ class FastLoop:
             valid_until=valid_until,
             time_stop_bars=int(plan_data.get("time_stop_bars", 0)),
             book_states={book: PlanState.ARMED for book in self.executors},
+            paper_only=bool(payload.get("paper_only", False)),
         )
         self.plans[plan.plan_id] = plan
         self.active_by_symbol[symbol] = plan.plan_id
@@ -676,6 +679,12 @@ class FastLoop:
     async def _enter_book(
         self, plan: ArmedPlan, book: Book, executor: Executor, mark: Decimal
     ) -> Any:
+        if plan.paper_only and book is not Book.PAPER:
+            return _rejected(
+                "PAPER_ONLY_PLAN",
+                "this plan was agreed under the exploratory PAPER rules and is never sent to LIVE",
+            )
+
         filters = self.filters.get(plan.symbol)
         if filters is None:
             return _rejected("SYMBOL_UNKNOWN", f"no filters cached for {plan.symbol}")

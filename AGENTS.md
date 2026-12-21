@@ -186,3 +186,22 @@ Where it acts: `FastLoop._enter_book` checks it right before the plan validator 
 
 Known limits: state is in memory, so a restart starts a fresh day and an empty loss streak. The loss streak is fed by PAPER fills only; the LIVE book is covered by the equity-based checks (daily loss, drawdown, positions, open risk).
 
+---
+
+## 8. Trading Mode: PAPER and LIVE (`src/neeldesk/agents/policy.py`)
+
+Every agent is told the mode of its meeting. The mode is `LIVE` whenever the LIVE book is switched on (one decision serves both books), otherwise `PAPER`. LIVE meetings follow sections 1-6 unchanged.
+
+With `PAPER_MEETING_POLICY=explore` (default) a PAPER meeting differs as follows:
+
+| Rule | LIVE | PAPER `explore` |
+|---|---|---|
+| Voters agreeing, Head Trader included | 3 of 4 | `PAPER_MIN_VOTERS` (2), and more for than against |
+| Derivatives without open-interest change or long/short ratios | votes | abstains, no model call |
+| Order-flow with no book and no tape | votes | abstains, no model call |
+| Missing or mixed secondary data | `NO_TRADE` | lower confidence and size |
+| Critic | full veto | told to veto hard faults only |
+
+Unchanged in both: the Head Trader's vote is mandatory, the `OrderValidator`, the risk governor (section 7), the Critic gate, stale-data refusal and the Executor. A plan made under `explore` is `paper_only`: the fast loop refuses to place it on the LIVE book (`PAPER_ONLY_PLAN`), even if LIVE is switched on while it is armed. PAPER results from `explore` are not evidence of how LIVE will perform; use `strict` to measure that.
+
+**Market data in demo/testnet** (`MARKET_DATA_SOURCE=auto`, default): while `ALLOW_LIVE=false`, candles, book, tape, funding, open interest and ratios come from real Binance public endpoints through a client with no credentials that can only read (`src/neeldesk/exchange/public_data.py`). PAPER fills stay simulated. If those hosts are unreachable at start-up, the demo exchange's data is used and the log says so.

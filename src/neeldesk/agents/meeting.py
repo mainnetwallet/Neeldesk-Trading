@@ -37,6 +37,7 @@ from typing import Any
 
 from neeldesk.agents.activity import AgentActivityTracker
 from neeldesk.agents.llm import LLMError, LLMUnavailable, OpenAIClient
+from neeldesk.agents.policy import LIVE, PAPER, MeetingPolicy, abstentions
 from neeldesk.agents.prompts import PROMPT_VERSION, build_system_prompt
 from neeldesk.agents.schemas import (
     AGENT_SCHEMAS,
@@ -124,6 +125,8 @@ class MeetingRequest:
     #: Nearest-trigger priority for the model queue.
     priority: float = 0.0
     chart_image: str | None = None
+    #: ``LIVE`` whenever the LIVE book could take the plan.  The default is the strict one.
+    trading_mode: str = LIVE
 
 
 @dataclass(slots=True)
@@ -153,6 +156,9 @@ class MeetingOutcome:
     llm_calls: int = 0
     #: Steps the meeting skipped because they could not change the outcome.
     skipped: list[str] = field(default_factory=list)
+    trading_mode: str = LIVE
+    #: Set when the exploratory PAPER policy was used: code never places this plan on LIVE.
+    paper_only: bool = False
 
     @property
     def produced_plan(self) -> bool:
@@ -181,6 +187,8 @@ class MeetingOutcome:
             "error": self.error,
             "llm_calls": self.llm_calls,
             "skipped": list(self.skipped),
+            "trading_mode": self.trading_mode,
+            "paper_only": self.paper_only,
         }
 
 
@@ -197,6 +205,8 @@ class MeetingRunner:
         news_provider_configured: bool = False,
         activity: AgentActivityTracker | None = None,
         retry_policy: RetryPolicy | None = None,
+        paper_policy: str = "strict",
+        paper_min_voters: int = 2,
     ) -> None:
         self.client = client
         #: Optional live "who is doing what" feed for the dashboard's Agents page.
@@ -215,6 +225,10 @@ class MeetingRunner:
         self.validator = validator or OrderValidator()
         self.max_debate_rounds = max(1, min(int(max_debate_rounds), 2))
         self.min_voters = min(4, max(1, int(min_voters)))
+        self.paper_explore = paper_policy == "explore"
+        self.paper_min_voters = min(self.min_voters, max(2, int(paper_min_voters)))
+        #: meeting id -> the rules that meeting runs under.
+        self._policies: dict[str, MeetingPolicy] = {}
         self.news_provider_configured = news_provider_configured
 
     # ------------------------------------------------------------------
@@ -230,6 +244,10 @@ class MeetingRunner:
         )
         self._seqs[request.meeting_id] = 0
         self._symbols[request.meeting_id] = request.symbol
+        policy = self._build_policy(request)
+        self._policies[request.meeting_id] = policy
+        outcome.trading_mode = policy.mode
+        outcome.paper_only = policy.exploratory
         try:
             await self._run_stages(request, outcome)
         except asyncio.TimeoutError:
@@ -255,7 +273,34 @@ class MeetingRunner:
                 del self._sessions[key]
             self._symbols.pop(request.meeting_id, None)
             self._seqs.pop(request.meeting_id, None)
+            self._policies.pop(request.meeting_id, None)
         return outcome
+
+    def _build_policy(self, request: MeetingRequest) -> MeetingPolicy:
+        """Decide the rules for this meeting.  Anything that is not clearly PAPER is LIVE."""
+        mode = PAPER if request.trading_mode == PAPER else LIVE
+        exploratory = mode == PAPER and self.paper_explore
+        return MeetingPolicy(
+            mode=mode,
+            exploratory=exploratory,
+            quorum=self.paper_min_voters if exploratory else self.min_voters,
+            abstaining=frozenset(abstentions(request.context)) if exploratory else frozenset(),
+        )
+
+    def _quorum(self, meeting_id: str) -> int:
+        policy = self._policies.get(meeting_id)
+        return policy.quorum if policy else self.min_voters
+
+    def _abstaining(self, meeting_id: str) -> frozenset[str]:
+        policy = self._policies.get(meeting_id)
+        return policy.abstaining if policy else frozenset()
+
+    def _record_abstentions(self, request: MeetingRequest, outcome: MeetingOutcome) -> None:
+        reasons = abstentions(request.context)
+        for role in sorted(self._abstaining(request.meeting_id)):
+            text = f"abstains: {reasons.get(role, 'no data')}"
+            self._add(outcome, role, MeetingPhase.REPORTS, 0, text, {"abstained": True})
+            outcome.skipped.append(f"{role} {text}")
 
     # ------------------------------------------------------------------
     # Stages
@@ -311,12 +356,13 @@ class MeetingRunner:
             if votes is None:
                 return
 
-            decision = self._tally(votes, head_vote)
+            quorum = self._quorum(request.meeting_id)
+            decision = self._tally(votes, head_vote, quorum)
             outcome.votes = [v.model_dump(mode="json") for v in votes]
             outcome.decision = decision
             if decision == "NO_TRADE":
                 outcome.status = MeetingStatus.NO_TRADE
-                outcome.reason = self._no_trade_reason(votes, head_vote)
+                outcome.reason = self._no_trade_reason(votes, head_vote, quorum)
                 self._add(
                     outcome,
                     "code",
@@ -378,6 +424,10 @@ class MeetingRunner:
             "position_manager": "position_manager:report",
             "reviewer": "reviewer:history",
         }
+        abstaining = self._abstaining(request.meeting_id)
+        self._record_abstentions(request, outcome)
+        analyst_roles = [r for r in ("technical", "orderflow", "derivatives") if r not in abstaining]
+        usages = {role: usage for role, usage in usages.items() if role not in abstaining}
         tasks = {
             role: asyncio.create_task(
                 self._call(
@@ -428,9 +478,9 @@ class MeetingRunner:
                 )
 
         # Missing analyst -> no new plan (fail closed).
-        if len(analysts) < len(VOTING_ROLES) - 1:
+        if len(analysts) < len(analyst_roles):
             outcome.status = MeetingStatus.FAILED
-            missing = [r for r in ("technical", "orderflow", "derivatives") if r not in analysts]
+            missing = [r for r in analyst_roles if r not in analysts]
             outcome.reason = f"missing analyst report(s): {', '.join(missing)}"
             return None
 
@@ -529,6 +579,8 @@ class MeetingRunner:
                             + "or withdraw your case if the data does not support it."
                         )
                 for role in ("technical", "orderflow", "derivatives"):
+                    if role in self._abstaining(request.meeting_id):
+                        continue
                     prior = next((t for t in turns if t.role == role), None)
                     prompts[role] = (
                         base
@@ -589,7 +641,8 @@ class MeetingRunner:
     ) -> tuple[list[FinalVote] | None, FinalVote | None]:
         transcript = json.dumps([t.to_dict() for t in outcome.transcript], default=str)[:90000]
         tasks: dict[str, Any] = {}
-        for role in VOTING_ROLES:
+        voters = [r for r in VOTING_ROLES if r not in self._abstaining(request.meeting_id)]
+        for role in voters:
             pre = analysts.get(role)
             prompt = (
                 f"MEETING {request.meeting_id} • {request.symbol}\n"
@@ -638,7 +691,7 @@ class MeetingRunner:
         # among them.  Allowing three replies to constitute a quorum would let an
         # unreachable analyst silently become an abstention, which is exactly the
         # failure mode the spec closes off.
-        missing = [role for role in VOTING_ROLES if role not in {v.role for v in votes}]
+        missing = [role for role in voters if role not in {v.role for v in votes}]
         if missing:
             outcome.status = MeetingStatus.FAILED
             outcome.reason = (
@@ -653,27 +706,29 @@ class MeetingRunner:
             return None, None
         return votes, head_vote
 
-    def _tally(self, votes: list[FinalVote], head_vote: FinalVote) -> str:
-        """At least 3 of 4 in one direction, including the Head Trader."""
+    def _tally(self, votes: list[FinalVote], head_vote: FinalVote, quorum: int | None = None) -> str:
+        """``quorum`` voters (LIVE: 3 of 4) on the Head Trader's side, and more than oppose it."""
         counts: dict[str, int] = {"LONG": 0, "SHORT": 0, "NO_TRADE": 0}
         for vote in votes:
             counts[vote.final_vote] = counts.get(vote.final_vote, 0) + 1
         if head_vote.final_vote == "NO_TRADE":
             return "NO_TRADE"
         direction = head_vote.final_vote
-        if counts.get(direction, 0) < self.min_voters:
+        opposing = counts.get("SHORT" if direction == "LONG" else "LONG", 0)
+        agreeing = counts.get(direction, 0)
+        if agreeing < (quorum or self.min_voters) or agreeing <= opposing:
             return "NO_TRADE"
         return direction
 
     @staticmethod
-    def _no_trade_reason(votes: list[FinalVote], head_vote: FinalVote) -> str:
+    def _no_trade_reason(votes: list[FinalVote], head_vote: FinalVote, quorum: int = 3) -> str:
         counts: dict[str, int] = {"LONG": 0, "SHORT": 0, "NO_TRADE": 0}
         for vote in votes:
             counts[vote.final_vote] = counts.get(vote.final_vote, 0) + 1
         if head_vote.final_vote == "NO_TRADE":
             return f"the Head Trader voted NO_TRADE ({head_vote.reason[:200]})"
         return (
-            f"no direction reached 3 of 4 including the Head Trader "
+            f"no direction reached {quorum} of {len(votes)} including the Head Trader "
             f"(LONG {counts.get('LONG', 0)}, SHORT {counts.get('SHORT', 0)}, "
             f"NO_TRADE {counts.get('NO_TRADE', 0)})"
         )
@@ -1024,6 +1079,11 @@ class MeetingRunner:
         """The system prompt for ``role``.  Subclasses add roster and teamwork rules."""
         return build_system_prompt(role)
 
+    def _mode_suffix(self, meeting_id: str) -> str:
+        """Every agent is told whether the meeting trades PAPER or LIVE."""
+        policy = self._policies.get(meeting_id)
+        return f"\n\n{policy.brief}" if policy else ""
+
     def _session_for(self, meeting_id: str, role: str) -> AgentSession:
         """The agent's conversation for this meeting, created on first use."""
         key = (meeting_id, role)
@@ -1049,7 +1109,7 @@ class MeetingRunner:
                 self.client,
                 role=role,
                 meeting_id=meeting_id,
-                system=self._system_prompt(role),
+                system=self._system_prompt(role) + self._mode_suffix(meeting_id),
                 policy=self.retry_policy,
                 on_event=on_event,
             )
