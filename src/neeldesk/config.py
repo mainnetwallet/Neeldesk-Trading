@@ -210,6 +210,11 @@ class Settings(BaseSettings):
     binance_api_key: str = Field(default="", alias="BINANCE_API_KEY")
     binance_api_secret: str = Field(default="", alias="BINANCE_API_SECRET")
     binance_recv_window: int = Field(default=5000, alias="BINANCE_RECV_WINDOW")
+    # Network options for the REST client (WebSocket is unaffected).  A broken IPv6 route is a
+    # common cause of ConnectTimeout while the WebSocket still works, so IPv4 is forced by default.
+    binance_rest_ipv4_only: bool = Field(default=True, alias="BINANCE_REST_IPV4_ONLY")
+    binance_rest_proxy: str = Field(default="", alias="BINANCE_REST_PROXY")
+    binance_rest_connect_timeout: float = Field(default=20.0, alias="BINANCE_REST_CONNECT_TIMEOUT")
 
     # -- 4. AI -------------------------------------------------------------
     openai_api_key: str = Field(default="", alias="OPENAI_API_KEY")

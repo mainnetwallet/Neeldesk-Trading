@@ -137,6 +137,7 @@ import hashlib
 import hmac
 import json
 import logging
+import os
 import random
 import time
 from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
@@ -487,11 +488,7 @@ class BinanceFuturesRest:
         self._rng = rng if rng is not None else random.Random()
 
         self._owns_client = client is None
-        self._client = client if client is not None else httpx.AsyncClient(
-            timeout=httpx.Timeout(self.timeout),
-            limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
-            headers={"User-Agent": "neeldesk/1.0 (+binance-usdm)"},
-        )
+        self._client = client if client is not None else self._build_client(settings)
 
         #: Base URL is captured once, from settings, and never overridden by a caller.
         self._base_url = str(settings.binance_rest_url).rstrip("/")
@@ -514,6 +511,30 @@ class BinanceFuturesRest:
     # ------------------------------------------------------------------
     # Introspection
     # ------------------------------------------------------------------
+
+    def _build_client(self, settings: Settings) -> httpx.AsyncClient:
+        """HTTP client with the optional IPv4-only / proxy / connect-timeout network settings."""
+        ipv4_only = bool(getattr(settings, "binance_rest_ipv4_only", True))
+        proxy = (
+            str(getattr(settings, "binance_rest_proxy", "") or "")
+            or os.environ.get("HTTPS_PROXY")
+            or os.environ.get("https_proxy")
+            or os.environ.get("ALL_PROXY")
+            or os.environ.get("all_proxy")
+            or None
+        )
+        connect = float(getattr(settings, "binance_rest_connect_timeout", 20.0) or self.timeout)
+        # A custom transport turns off httpx's own env-proxy handling, so the proxy is passed explicitly.
+        transport = httpx.AsyncHTTPTransport(
+            local_address="0.0.0.0" if ipv4_only else None,  # noqa: S104 - bind choice, not a listener
+            proxy=proxy,
+            limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
+        )
+        return httpx.AsyncClient(
+            transport=transport,
+            timeout=httpx.Timeout(self.timeout, connect=max(connect, self.timeout)),
+            headers={"User-Agent": "neeldesk/1.0 (+binance-usdm)"},
+        )
 
     @property
     def base_url(self) -> str:

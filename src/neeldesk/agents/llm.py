@@ -483,6 +483,9 @@ class OpenAIClient:
         self.cost_total = Decimal("0")
         self.calls = 0
         self.failures = 0
+        #: Set once a provider behind the gateway rejects strict json_schema: later calls then ask
+        #: for plain JSON in the prompt (parsed/repaired locally) instead of sending response_format.
+        self._plain_json = False
         self._recent_latencies: deque[float] = deque(maxlen=50)
         self._rate_limit_requests: int | None = None
         self._header_lock = asyncio.Lock()
@@ -752,6 +755,12 @@ class OpenAIClient:
                     if _is_effort_rejection(exc):
                         self.capabilities.reasoning_effort = None
                         continue
+                    if _is_format_rejection(exc) and not self._plain_json:
+                        self._plain_json = True
+                        logger.warning(
+                            "Provider does not support response_format; switching to plain-JSON mode"
+                        )
+                        continue
                     break
                 except Exception as exc:
                     last_error = exc
@@ -794,6 +803,11 @@ class OpenAIClient:
     ) -> LLMResult:
         started = time.monotonic()
         client = await self._client()
+        if self._plain_json:
+            system = (
+                f"{system}\n\nRespond with ONLY one JSON object (no markdown fences, no prose) "
+                f"that conforms to this JSON Schema:\n{json.dumps(schema)[:12000]}"
+            )
         if surface is ApiSurface.RESPONSES:
             path = "/responses"
             payload = {
@@ -801,15 +815,16 @@ class OpenAIClient:
                 "instructions": system,
                 "input": _responses_input(user, images or [], history),
                 "max_output_tokens": max_output_tokens,
-                "text": {
+            }
+            if not self._plain_json:
+                payload["text"] = {
                     "format": {
                         "type": "json_schema",
                         "name": schema_name,
                         "schema": schema,
                         "strict": True,
                     }
-                },
-            }
+                }
             if reasoning_effort:
                 payload["reasoning"] = {"effort": reasoning_effort}
         else:
@@ -818,11 +833,12 @@ class OpenAIClient:
                 "model": self.model,
                 "messages": _chat_messages(system, user, images or [], history),
                 "max_completion_tokens": max_output_tokens,
-                "response_format": {
+            }
+            if not self._plain_json:
+                payload["response_format"] = {
                     "type": "json_schema",
                     "json_schema": {"name": schema_name, "schema": schema, "strict": True},
-                },
-            }
+                }
             if reasoning_effort:
                 payload["reasoning_effort"] = reasoning_effort
 
@@ -1047,6 +1063,15 @@ def _try_parse_json(text: str) -> dict[str, Any] | None:
     except (json.JSONDecodeError, ValueError):
         return None
     return value if isinstance(value, dict) else None
+
+
+def _is_format_rejection(exc: Exception) -> bool:
+    """The provider refused the structured-output parameter itself (not the content)."""
+    message = str(exc).lower()
+    return any(
+        token in message
+        for token in ("response_format", "json_schema", "structured output", "text.format")
+    )
 
 
 def _is_effort_rejection(exc: Exception) -> bool:

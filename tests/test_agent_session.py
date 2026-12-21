@@ -361,8 +361,9 @@ async def test_repeated_request_rejections_do_not_open_the_api_breaker(
                                   schema={"type": "object"}, schema_name="news")
             assert refused.value.retryable is False
         assert client.api_breaker.is_open is False
-        # One try per API surface (Responses, then Chat Completions), no same-request retries.
-        assert hits["n"] == 4 * 2
+        # One try per API surface (Responses, then Chat Completions), no same-request retries —
+        # plus a single extra try, once, in plain-JSON mode after the first response_format 400.
+        assert hits["n"] == 4 * 2 + 1
     finally:
         await client.aclose()
 
