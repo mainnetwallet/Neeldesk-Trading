@@ -178,6 +178,8 @@ class EngineRuntime:
         #: Last time each "book unavailable" warning was logged (see _log_book_unavailable).
         self._unavailable_logged: dict[tuple[str, str, str], float] = {}
         self._meeting_tasks: set[asyncio.Task[None]] = set()
+        #: Symbols with a meeting running right now (one meeting per symbol at a time).
+        self._meeting_symbols: set[str] = set()
         #: Highest leverage the exchange bracket allows, per symbol.
         self._bracket_max: dict[str, int] = {}
         #: Optional Telegram bot, wired by the CLI when a token is configured.
@@ -757,7 +759,24 @@ class EngineRuntime:
         logger.warning("%s: skipping the %s book, exchange unavailable: %s", what, book.value, exc)
 
     async def _start_meeting(self, signal: Any, _plan: Any) -> None:
-        """Start a trade meeting for a detected setup, respecting the deadline."""
+        """Start a trade meeting for a detected setup, one at a time per symbol.
+
+        The scanner and the setup detector both start meetings, so the same symbol could
+        be discussed twice at once, doubling the model cost for one decision.
+        """
+        symbol = str(signal.get("symbol", ""))
+        if symbol and symbol in self._meeting_symbols:
+            logger.info("Meeting for %s skipped: one is already running for that symbol", symbol)
+            return
+        if symbol:
+            self._meeting_symbols.add(symbol)
+        try:
+            await self._start_meeting_unguarded(signal, _plan)
+        finally:
+            self._meeting_symbols.discard(symbol)
+
+    async def _start_meeting_unguarded(self, signal: Any, _plan: Any) -> None:
+        """Run a trade meeting for a detected setup, respecting the deadline."""
         if self.meetings is None or self.loop is None:
             logger.info("No AI meeting layer; the signal for %s is recorded only", signal.get("symbol"))
             return

@@ -207,8 +207,11 @@ class MeetingRunner:
         #: every stage it takes part in.  Sessions never cross agents, so the Stage 1
         #: isolation rule still holds.
         self._sessions: dict[tuple[str, str], AgentSession] = {}
-        self._symbol: str | None = None
-        self._meeting_id: str | None = None
+        #: Per-meeting state.  Meetings run concurrently on one coordinator, so the symbol
+        #: and the transcript counter must be keyed by meeting id; a single shared
+        #: attribute made one meeting's activity appear under another meeting's symbol.
+        self._symbols: dict[str, str] = {}
+        self._seqs: dict[str, int] = {}
         self.validator = validator or OrderValidator()
         self.max_debate_rounds = max(1, min(int(max_debate_rounds), 2))
         self.min_voters = min(4, max(1, int(min_voters)))
@@ -225,9 +228,8 @@ class MeetingRunner:
             decision_id=request.decision_id,
             status=MeetingStatus.RUNNING,
         )
-        self._seq = 0
-        self._symbol = request.symbol
-        self._meeting_id = request.meeting_id
+        self._seqs[request.meeting_id] = 0
+        self._symbols[request.meeting_id] = request.symbol
         try:
             await self._run_stages(request, outcome)
         except asyncio.TimeoutError:
@@ -251,6 +253,8 @@ class MeetingRunner:
             # The agents' memory belongs to this meeting only.
             for key in [k for k in self._sessions if k[0] == request.meeting_id]:
                 del self._sessions[key]
+            self._symbols.pop(request.meeting_id, None)
+            self._seqs.pop(request.meeting_id, None)
         return outcome
 
     # ------------------------------------------------------------------
@@ -964,7 +968,7 @@ class MeetingRunner:
         schema = schema_for(key)
         dedupe = f"{meeting_id}:{role}:{round_no}:{dedupe_suffix}" if dedupe_suffix else None
         activity = self.activity
-        symbol = self._symbol
+        symbol = self._symbols.get(meeting_id)
         session = self._session_for(meeting_id, role)
         if activity is not None:
             task = key.replace("_", " ").replace(":", " / ")
@@ -1025,7 +1029,7 @@ class MeetingRunner:
         key = (meeting_id, role)
         session = self._sessions.get(key)
         if session is None:
-            symbol = self._symbol
+            symbol = self._symbols.get(meeting_id)
 
             def on_event(kind: str, data: dict[str, Any]) -> None:
                 if self.activity is None:
@@ -1061,12 +1065,14 @@ class MeetingRunner:
         summary: str,
         payload: dict[str, Any] | None = None,
     ) -> None:
-        self._seq += 1
+        meeting_id = outcome.meeting_id
+        seq = self._seqs.get(meeting_id, 0) + 1
+        self._seqs[meeting_id] = seq
         if self.activity is not None and summary:
-            self.activity.note(role, summary, symbol=self._symbol, meeting_id=self._meeting_id)
+            self.activity.note(role, summary, symbol=self._symbols.get(meeting_id), meeting_id=meeting_id)
         outcome.transcript.append(
             TranscriptEntry(
-                seq=self._seq,
+                seq=seq,
                 role=role,
                 phase=phase.value if isinstance(phase, MeetingPhase) else str(phase),
                 round_no=round_no,

@@ -599,3 +599,18 @@ def test_nested_objects_keep_their_shape_in_the_strict_schema() -> None:
     assert plan["trigger"]["additionalProperties"] is False
     assert set(plan["take_profits"]["items"]["properties"]) == {"r", "price", "close_pct"}
     assert plan["take_profits"]["items"]["required"]
+
+
+async def test_concurrent_meetings_keep_their_own_symbol_in_the_activity_feed() -> None:
+    """Two meetings on one runner must not stamp each other's symbol on their events."""
+    tracker = AgentActivityTracker()
+    model = ScriptedModel(dyn_payloads())
+    runner = DynamicMeetingRunner(model, validator=OrderValidator(), activity=tracker)
+    first = make_request(meeting_id="mtg_a", decision_id="dec_a", symbol="AAAUSDT")
+    second = make_request(meeting_id="mtg_b", decision_id="dec_b", symbol="BBBUSDT")
+    await asyncio.gather(runner.run(first), runner.run(second))
+    expected = {"mtg_a": "AAAUSDT", "mtg_b": "BBBUSDT"}
+    events = [e for e in tracker.snapshot(limit=1000)["events"] if e.get("meeting_id") in expected]
+    assert events, "the meetings produced no activity"
+    for event in events:
+        assert event["symbol"] == expected[event["meeting_id"]], event
